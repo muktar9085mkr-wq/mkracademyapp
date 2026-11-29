@@ -16,10 +16,10 @@ import {
   X,
   ArrowLeft
 } from 'lucide-react';
-import { Purchase, Product, ProductPdfEntry } from '../../types';
+import { Purchase, Product, ProductPdfEntry, AppPublicSettings } from '../../types';
 import { getUserPurchases, subscribeToUserPurchases } from '../../services/orderService';
 import { getProductPdfList, subscribeToPublishedProducts } from '../../services/productService';
-import { formatSafeDate } from '../../services/settingsService';
+import { formatSafeDate, getEffectiveExamTitle } from '../../services/settingsService';
 import { useAuth } from '../../context/AuthContext';
 import { isAndroidWebViewApp, openExternalDriveInAndroid } from '../../services/downloadService';
 
@@ -28,6 +28,7 @@ interface MyPurchasesViewProps {
   onOpenAuth: () => void;
   selectedReaderPurchase?: Purchase | null;
   onSelectReaderPurchase?: (purchase: Purchase | null) => void;
+  settings?: AppPublicSettings | null;
 }
 
 function getGoogleDriveEmbedUrl(url?: string): string | null {
@@ -52,10 +53,12 @@ export const MyPurchasesView: React.FC<MyPurchasesViewProps> = ({
   onBrowseNotes,
   onOpenAuth,
   selectedReaderPurchase: propReaderPurchase,
-  onSelectReaderPurchase
+  onSelectReaderPurchase,
+  settings
 }) => {
   const { user } = useAuth();
   const isAndroidApp = isAndroidWebViewApp();
+  const examTitle = getEffectiveExamTitle(settings);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [productsMap, setProductsMap] = useState<Map<string, Product>>(new Map());
   const [loading, setLoading] = useState<boolean>(true);
@@ -359,7 +362,7 @@ export const MyPurchasesView: React.FC<MyPurchasesViewProps> = ({
           <div className="space-y-1">
             <h3 className="text-lg font-bold text-stone-900">No Purchased Notes Yet</h3>
             <p className="text-stone-500 text-xs leading-relaxed">
-              You haven't bought any study notes yet. Explore our HSLC 2027, Class 10 & Class 9 note sets to begin your exam preparation.
+              You haven't bought any study notes yet. Explore our {examTitle}, Class 10 & Class 9 note sets to begin your exam preparation.
             </p>
           </div>
           <button

@@ -55,10 +55,12 @@ import {
   X,
   PanelLeftClose,
   PanelLeftOpen,
-  Clapperboard
+  Clapperboard,
+  Palette,
+  Upload
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { Product, Order, UserProfile, AppPublicSettings, AppLogoSettings, ReconcileAndCleanupResult, ProductPdfEntry } from '../../types';
+import { Product, Order, UserProfile, AppPublicSettings, AppLogoSettings, ReconcileAndCleanupResult, ProductPdfEntry, ThemeAccentPreset } from '../../types';
 import { BrandLogo } from '../common/BrandLogo';
 import {
   getAllProductsAdmin,
@@ -93,6 +95,15 @@ import {
   updatePublicSettings,
   computeEffectiveDaysLeft,
   DEFAULT_COUNTDOWN_TARGET_DATE,
+  DEFAULT_EXAM_YEAR,
+  DEFAULT_EXAM_BOARD,
+  DEFAULT_THEME_PRESET,
+  DEFAULT_APP_LOGO_PATH,
+  THEME_PRESETS,
+  getEffectiveExamYear,
+  getEffectiveExamBoardLabel,
+  getEffectiveExamTitle,
+  getEffectiveThemePreset,
   formatSafeDate
 } from '../../services/settingsService';
 import {
@@ -141,6 +152,7 @@ type AdminTab =
   | 'banner'
   | 'homepage-media'
   | 'countdown'
+  | 'exam-theme'
   | 'logo'
   | 'social'
   | 'payment-config'
@@ -307,6 +319,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
   const [countdownLabel, setCountdownLabel] = useState<string>('Days Left');
   const [countdownSaving, setCountdownSaving] = useState<boolean>(false);
   const [countdownMessage, setCountdownMessage] = useState<string | null>(null);
+
+  // Exam Year & Website Theme State
+  const [examYearInput, setExamYearInput] = useState<string>(DEFAULT_EXAM_YEAR);
+  const [examBoardInput, setExamBoardInput] = useState<string>(DEFAULT_EXAM_BOARD);
+  const [themePresetInput, setThemePresetInput] = useState<ThemeAccentPreset>(DEFAULT_THEME_PRESET);
+  const [autoSyncExamCopy, setAutoSyncExamCopy] = useState<boolean>(true);
+  const [examThemeSaving, setExamThemeSaving] = useState<boolean>(false);
+  const [examThemeMessage, setExamThemeMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Logo & Branding State
   const [logoImageUrl, setLogoImageUrl] = useState('');
@@ -483,7 +503,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
         setBannerCta(setts.banner.ctaText || '');
 
         if (setts.logo) {
-          setLogoImageUrl(setts.logo.imageUrl || '');
+          setLogoImageUrl(setts.logo.imageUrl || DEFAULT_APP_LOGO_PATH);
           setLogoText(setts.logo.text || 'MKR');
           setLogoHighlightText(setts.logo.highlightText || 'ACADEMY');
           setLogoSubtitle(setts.logo.subtitle || 'Quality Notes • Better Results');
@@ -509,6 +529,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
         setCountdownTargetDate(initialCountdown?.targetDate || DEFAULT_COUNTDOWN_TARGET_DATE);
         setCountdownDaysLeft(computeEffectiveDaysLeft(initialCountdown));
         setCountdownLabel(initialCountdown?.label || 'Days Left');
+
+        const activeYear = getEffectiveExamYear(setts);
+        const activeBoard = getEffectiveExamBoardLabel(setts);
+        setExamYearInput(activeYear);
+        setExamBoardInput(activeBoard);
+        setThemePresetInput(getEffectiveThemePreset(setts));
       }
     } catch (err) {
       console.error('Failed to load admin dashboard data:', err);
@@ -890,14 +916,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
   };
 
   const handleResetProductForm = () => {
+    const activeExamTitle = getEffectiveExamTitle(settings);
     setEditingProduct(null);
     setProdTitle('');
     setProdSlug('');
     setProdShortDesc('');
     setProdDesc('');
     setProdSubject('General Science');
-    setProdClass('HSLC 2027');
-    setProdExamTarget('HSLC 2027 Board Exam');
+    setProdClass(activeExamTitle);
+    setProdExamTarget(`${activeExamTitle} Board Exam`);
     setProdMedium('Assamese Medium');
     setProdCategory('Normal');
     setProdTags('Important Questions, Chapter-wise Notes');
@@ -1062,7 +1089,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
     setFreeNoteTitle('');
     setFreeNoteSubject('Mathematics');
     setFreeNoteChapter('');
-    setFreeNoteClass('HSLC 2027');
+    setFreeNoteClass(getEffectiveExamTitle(settings));
     setFreeNoteMedium('Both Mediums');
     setFreeNoteDriveLink('');
     setFreeNoteCoverUrl('');
@@ -1128,7 +1155,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
           : `Free study materials for ${freeNoteSubject}.`,
         subject: freeNoteSubject,
         classLevel: freeNoteClass,
-        examTarget: 'HSLC 2027 Board Exam',
+        examTarget: `${getEffectiveExamTitle(settings)} Board Exam`,
         medium: freeNoteMedium,
         category: 'Normal',
         tags: ['Important Questions', 'Chapter-wise Notes', 'Free PDF'],
@@ -1259,6 +1286,125 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
     }
   };
 
+  const handleSaveExamTheme = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedYear = examYearInput.trim();
+    const cleanedBoard = examBoardInput.trim() || DEFAULT_EXAM_BOARD;
+
+    if (!/^20\d{2}$/.test(cleanedYear)) {
+      setExamThemeMessage({
+        type: 'error',
+        text: 'Please enter a valid 4-digit board exam year (for example: 2027, 2028, 2029).'
+      });
+      return;
+    }
+
+    setExamThemeSaving(true);
+    setExamThemeMessage(null);
+    try {
+      const nextExamTitle = `${cleanedBoard} ${cleanedYear}`;
+      const payload: Partial<AppPublicSettings> = {
+        examYear: cleanedYear,
+        examBoardLabel: cleanedBoard,
+        themePreset: themePresetInput
+      };
+
+      if (autoSyncExamCopy) {
+        const nextBannerTitle = `${nextExamTitle} Special Preparation Notes`;
+        const nextBadgeText = `${nextExamTitle} Target 90%+`;
+        const nextAnnouncement = `Special Launch: Get up to 50% discount on all ${nextExamTitle} Assamese & English medium note sets!`;
+        const nextTargetDate = `${cleanedYear}-02-15`;
+
+        payload.announcement = nextAnnouncement;
+        payload.banner = {
+          enabled: bannerEnabled,
+          title: nextBannerTitle,
+          subtitle: bannerSubtitle || 'High-scoring Chapter-wise Notes & Solved Papers in Assamese and English Mediums.',
+          badgeText: nextBadgeText,
+          ctaText: bannerCta || 'Explore Notes',
+          destinationUrl: '#notes'
+        };
+        payload.countdown = {
+          mode: countdownMode,
+          daysLeft: countdownDaysLeft,
+          targetDate: nextTargetDate,
+          label: countdownLabel || 'Days Left'
+        };
+
+        setBannerTitle(nextBannerTitle);
+        setBannerBadge(nextBadgeText);
+        setCountdownTargetDate(nextTargetDate);
+      }
+
+      await updatePublicSettings(payload);
+      const refreshed = await getPublicSettings();
+      setSettings(refreshed);
+      if (onProductsChanged) {
+        onProductsChanged();
+      }
+      setExamThemeMessage({
+        type: 'success',
+        text: `Website updated to ${nextExamTitle} (${THEME_PRESETS[themePresetInput].label}) for all students!`
+      });
+      showAdminFeedback('success', `Website switched to ${nextExamTitle} & ${THEME_PRESETS[themePresetInput].label} theme.`);
+    } catch (err: any) {
+      setExamThemeMessage({
+        type: 'error',
+        text: err.message || 'Failed to update exam year & website theme'
+      });
+    } finally {
+      setExamThemeSaving(false);
+    }
+  };
+
+  const handleLogoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setLogoMessage('Please select a valid PNG, JPG, SVG, or WebP image file.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) return;
+
+      if (file.type === 'image/svg+xml' && rawDataUrl.length < 180000) {
+        setLogoImageUrl(rawDataUrl);
+        setLogoMessage('Logo SVG loaded! Click "Save & Update Website Logo" to publish it live.');
+        return;
+      }
+
+      const img = new window.Image();
+      img.onload = () => {
+        const maxDim = 512;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const targetW = Math.max(1, Math.round((img.width || 192) * scale));
+        const targetH = Math.max(1, Math.round((img.height || 192) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setLogoImageUrl(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const pngData = canvas.toDataURL('image/png');
+        const finalDataUrl = pngData.length > 260000 ? canvas.toDataURL('image/webp', 0.9) : pngData;
+        setLogoImageUrl(finalDataUrl);
+        setLogoMessage('Logo image loaded! Click "Save & Update Website Logo" to publish it live.');
+      };
+      img.onerror = () => {
+        setLogoMessage('Could not process that image file. Please try another PNG/JPG image.');
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSaveLogo = async (e: React.FormEvent) => {
     e.preventDefault();
     setLogoSaving(true);
@@ -1346,6 +1492,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
     banner: 'Banner Management',
     'homepage-media': 'Homepage Media Manager',
     countdown: 'Days Left (Countdown)',
+    'exam-theme': 'Exam Year & Website Theme',
     logo: 'Logo & Branding',
     social: 'Social & Support Links',
     'payment-config': 'Payment Settings',
@@ -1404,6 +1551,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
     {
       title: 'Storefront & Brand',
       items: [
+        { id: 'exam-theme', label: 'Exam Year & Theme', icon: Palette },
         { id: 'banner', label: 'Banner Management', icon: Megaphone },
         { id: 'homepage-media', label: 'Homepage Media Manager', icon: Clapperboard },
         { id: 'countdown', label: 'Days Left (Countdown)', icon: Clock },
@@ -2043,7 +2191,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                       </div>
                       <div className="bg-white p-3.5 rounded-2xl border border-stone-200 space-y-1">
                         <span className="text-[10px] uppercase font-bold text-stone-400">Target Benchmark</span>
-                        <p className="text-xl font-extrabold text-stone-900">HSLC 2027</p>
+                        <p className="text-xl font-extrabold text-stone-900">{getEffectiveExamTitle(settings)}</p>
                         <p className="text-[10px] text-stone-500">Assam Board Curriculum</p>
                       </div>
                     </div>
@@ -2604,7 +2752,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                         onChange={(e) => setProdClass(e.target.value)}
                         className="w-full bg-white border border-stone-300 rounded-xl px-3 py-2 text-stone-900"
                       >
-                        <option value="HSLC 2027">HSLC 2027 (Class 10 Board)</option>
+                        <option value={getEffectiveExamTitle(settings)}>
+                          {getEffectiveExamTitle(settings)} (Active Board Exam)
+                        </option>
+                        {getEffectiveExamTitle(settings) !== 'HSLC 2027' && (
+                          <option value="HSLC 2027">HSLC 2027 (Class 10 Board)</option>
+                        )}
                         <option value="Class 10">Class 10</option>
                         <option value="Class 9">Class 9</option>
                       </select>
@@ -3480,7 +3633,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                             onChange={(e) => setFreeNoteClass(e.target.value)}
                             className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 text-stone-900 cursor-pointer"
                           >
-                            <option value="HSLC 2027">HSLC 2027</option>
+                            <option value={getEffectiveExamTitle(settings)}>
+                              {getEffectiveExamTitle(settings)}
+                            </option>
+                            {getEffectiveExamTitle(settings) !== 'HSLC 2027' && (
+                              <option value="HSLC 2027">HSLC 2027</option>
+                            )}
                             <option value="Class 10">Class 10</option>
                             <option value="Class 9">Class 9</option>
                           </select>
@@ -4787,6 +4945,184 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
             </div>
           )}
 
+          {/* TAB: EXAM YEAR & WEBSITE THEME SETTINGS */}
+          {currentTab === 'exam-theme' && (
+            <div className="bg-white rounded-2xl border border-stone-200/90 shadow-xs p-4 sm:p-6 lg:p-7 space-y-6 animate-in fade-in max-w-3xl">
+              <div>
+                <h2 className="text-xl font-extrabold text-stone-900 font-sans flex items-center space-x-2">
+                  <Palette className="w-5 h-5 text-red-700" />
+                  <span>Board Exam Year & Website Theme</span>
+                </h2>
+                <p className="text-xs text-stone-500 mt-0.5">
+                  Switch the entire website to any upcoming board exam batch (e.g. 2027, 2028, 2029, 2030) and pick a website color theme. Changes go live instantly for all students.
+                </p>
+              </div>
+
+              {examThemeMessage && (
+                <div
+                  className={`p-3.5 border rounded-2xl text-xs flex items-center space-x-2 ${
+                    examThemeMessage.type === 'error'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  {examThemeMessage.type === 'error' ? (
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  )}
+                  <span className="font-semibold">{examThemeMessage.text}</span>
+                </div>
+              )}
+
+              {/* Live Preview Bar */}
+              <div className="bg-stone-50 p-4 rounded-2xl border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500">
+                    Active Storefront Batch & Theme Preview
+                  </span>
+                  <div className="flex items-center space-x-2">
+                    <span
+                      className="text-white text-xs font-extrabold px-2.5 py-1 rounded-md"
+                      style={{ backgroundColor: THEME_PRESETS[themePresetInput].swatchHex }}
+                    >
+                      {(examBoardInput.trim() || DEFAULT_EXAM_BOARD)} {examYearInput.trim() || DEFAULT_EXAM_YEAR}
+                    </span>
+                    <span className="text-xs font-bold text-stone-800">
+                      {THEME_PRESETS[themePresetInput].label}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-stone-500">
+                  Target Countdown Date: <strong className="font-mono text-stone-800">{examYearInput.trim() || DEFAULT_EXAM_YEAR}-02-15</strong>
+                </p>
+              </div>
+
+              <form onSubmit={handleSaveExamTheme} className="space-y-5 text-xs">
+                {/* 1. Board Exam Year */}
+                <div className="space-y-2.5">
+                  <label className="block text-stone-800 font-bold">
+                    Select or Enter Board Exam Year <span className="text-red-600">*</span>
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {['2026', '2027', '2028', '2029', '2030'].map((yr) => (
+                      <button
+                        key={yr}
+                        type="button"
+                        onClick={() => setExamYearInput(yr)}
+                        className={`px-3.5 py-2 rounded-xl border font-bold text-xs transition-all cursor-pointer tabular-nums ${
+                          examYearInput === yr
+                            ? 'bg-red-700 text-white border-red-700 shadow-xs'
+                            : 'bg-stone-50 text-stone-700 border-stone-200 hover:bg-stone-100'
+                        }`}
+                      >
+                        {yr}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label htmlFor="customExamYearInput" className="block text-stone-600 font-semibold mb-1">
+                        Custom Year (4-digit)
+                      </label>
+                      <input
+                        id="customExamYearInput"
+                        type="text"
+                        maxLength={4}
+                        required
+                        value={examYearInput}
+                        onChange={(e) => setExamYearInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                        placeholder="e.g. 2028"
+                        className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3.5 py-2.5 text-stone-900 font-bold font-mono focus:bg-white focus:outline-none focus:border-red-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="examBoardLabelInput" className="block text-stone-600 font-semibold mb-1">
+                        Board / Exam Prefix
+                      </label>
+                      <input
+                        id="examBoardLabelInput"
+                        type="text"
+                        maxLength={20}
+                        value={examBoardInput}
+                        onChange={(e) => setExamBoardInput(e.target.value)}
+                        placeholder="HSLC"
+                        className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3.5 py-2.5 text-stone-900 font-bold focus:bg-white focus:outline-none focus:border-red-600"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Website Theme Color Preset */}
+                <div className="space-y-2.5 pt-3 border-t border-stone-100">
+                  <label className="block text-stone-800 font-bold">
+                    Website Accent Theme
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {(Object.keys(THEME_PRESETS) as ThemeAccentPreset[]).map((presetKey) => {
+                      const preset = THEME_PRESETS[presetKey];
+                      const isSelected = themePresetInput === presetKey;
+                      return (
+                        <button
+                          key={presetKey}
+                          type="button"
+                          onClick={() => setThemePresetInput(presetKey)}
+                          className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center space-x-3 ${
+                            isSelected
+                              ? 'bg-stone-50 border-stone-900 ring-1 ring-stone-900 shadow-xs'
+                              : 'bg-white border-stone-200 hover:bg-stone-50'
+                          }`}
+                        >
+                          <span
+                            className="w-8 h-8 rounded-xl shrink-0 shadow-xs border border-black/10"
+                            style={{ backgroundColor: preset.swatchHex }}
+                          />
+                          <div className="min-w-0">
+                            <p className="font-bold text-stone-900 text-xs">{preset.label}</p>
+                            <p className="text-[11px] text-stone-500 leading-snug mt-0.5">
+                              {preset.description}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Auto-sync homepage text & countdown */}
+                <label className="flex items-start space-x-2.5 bg-stone-50 p-3.5 rounded-2xl border border-stone-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoSyncExamCopy}
+                    onChange={(e) => setAutoSyncExamCopy(e.target.checked)}
+                    className="w-4 h-4 accent-red-700 rounded mt-0.5 cursor-pointer"
+                  />
+                  <div>
+                    <span className="font-bold text-stone-900 block">
+                      Automatically update Announcement, Banner &amp; Countdown to {(examBoardInput.trim() || DEFAULT_EXAM_BOARD)} {examYearInput.trim() || DEFAULT_EXAM_YEAR}
+                    </span>
+                    <span className="text-[11px] text-stone-500">
+                      Keeps homepage banner badge, announcement strip, and Feb 15 exam countdown synced with the selected year.
+                    </span>
+                  </div>
+                </label>
+
+                <div className="pt-2">
+                  <button
+                    type="submit"
+                    disabled={examThemeSaving}
+                    className="py-2.5 px-6 rounded-xl bg-red-700 hover:bg-red-800 disabled:bg-stone-300 text-white font-bold flex items-center space-x-2 shadow-sm cursor-pointer"
+                  >
+                    {examThemeSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                    <span>{examThemeSaving ? 'Applying...' : 'Save Exam Year & Website Theme'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
           {/* TAB: LOGO MANAGEMENT */}
           {currentTab === 'logo' && (
             <div className="bg-white rounded-2xl border border-stone-200/90 shadow-xs p-4 sm:p-6 lg:p-7 space-y-6 animate-in fade-in max-w-3xl">
@@ -4865,20 +5201,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
 
               {/* Logo Settings Form */}
               <form onSubmit={handleSaveLogo} className="bg-white p-5 rounded-3xl border border-stone-200 space-y-5 text-xs">
-                {/* 1. Custom Image URL */}
-                <div className="space-y-1.5">
-                  <label className="block text-stone-800 font-bold">
-                    Custom Logo Image URL (Optional)
-                  </label>
+                {/* 1. Custom Logo Upload or Image URL */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block text-stone-800 font-bold">
+                      App Logo (Upload Image or Paste URL)
+                    </label>
+                    <div className="flex items-center space-x-2">
+                      <label className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold cursor-pointer transition-colors">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload Logo File</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                          onChange={handleLogoFileUpload}
+                          className="hidden"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setLogoImageUrl(DEFAULT_APP_LOGO_PATH)}
+                        className="px-2.5 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 font-semibold cursor-pointer transition-colors"
+                      >
+                        Use Default Logo
+                      </button>
+                    </div>
+                  </div>
                   <input
-                    type="url"
+                    type="text"
                     value={logoImageUrl}
                     onChange={(e) => setLogoImageUrl(e.target.value)}
-                    placeholder="https://example.com/logo.png or Google Drive direct image URL"
+                    placeholder="https://example.com/logo.png or Google Drive image URL or /icon-192.png"
                     className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3.5 py-2.5 text-stone-900 focus:bg-white focus:outline-none focus:border-red-600 font-mono text-xs"
                   />
                   <p className="text-[11px] text-stone-500">
-                    Paste any public image URL (PNG, SVG, JPG). If left blank or if an error occurs, the stylish preset icon and brand text will be rendered automatically.
+                    Upload a PNG/JPG/SVG logo or paste a public/Google Drive image URL. Saves to Firestore and updates both mobile and desktop headers automatically while keeping aspect ratio.
                   </p>
                 </div>
 

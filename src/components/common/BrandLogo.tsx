@@ -7,6 +7,7 @@ import {
   School
 } from 'lucide-react';
 import { AppLogoSettings } from '../../types';
+import { DEFAULT_APP_LOGO_PATH, resolveLogoImageUrl } from '../../services/settingsService';
 
 interface BrandLogoProps {
   settings?: AppLogoSettings;
@@ -23,15 +24,21 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   showSubtitle = true,
   className = ''
 }) => {
-  const [imageError, setImageError] = React.useState(false);
-
   const text = settings?.text || 'MKR';
   const highlight = settings?.highlightText || 'ACADEMY';
   const subtitle = settings?.subtitle || 'Quality Notes • Better Results';
-  const imageUrl = settings?.imageUrl?.trim();
-  const showImageOnly = settings?.showImageOnly && imageUrl && !imageError;
+  const rawImageUrl = settings?.imageUrl?.trim();
+  const resolvedImageUrl = resolveLogoImageUrl(rawImageUrl || DEFAULT_APP_LOGO_PATH);
 
-  // Icon mapping
+  const [imageError, setImageError] = React.useState(false);
+
+  React.useEffect(() => {
+    setImageError(false);
+  }, [resolvedImageUrl]);
+
+  const showImageOnly = Boolean(settings?.showImageOnly && resolvedImageUrl && !imageError);
+
+  // Fallback preset icon if image fails to load
   const renderIcon = () => {
     const iconClass = size === 'sm' ? 'w-4 h-4' : size === 'lg' ? 'w-8 h-8' : 'w-5 h-5';
     switch (settings?.iconPreset) {
@@ -49,7 +56,14 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     }
   };
 
-  const badgeSizeClass =
+  const badgeHeightClass =
+    size === 'sm'
+      ? 'h-8 min-w-8 max-w-[96px] rounded-lg'
+      : size === 'lg'
+      ? 'h-12 min-w-12 max-w-[160px] rounded-2xl'
+      : 'h-10 min-w-10 max-w-[140px] rounded-xl';
+
+  const fallbackBoxClass =
     size === 'sm'
       ? 'w-8 h-8 rounded-lg'
       : size === 'lg'
@@ -72,23 +86,26 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
   return (
     <div className={`flex items-center space-x-2 sm:space-x-3 select-none min-w-0 ${className}`}>
-      {/* Visual Badge or Custom Image */}
-      {imageUrl && !imageError ? (
+      {/* Dynamic App Logo from Admin Panel (preserves original aspect ratio) */}
+      {resolvedImageUrl && !imageError ? (
         <div
-          className={`${badgeSizeClass} flex items-center justify-center overflow-hidden bg-white/10 rounded-xl shrink-0 border ${
-            variant === 'light' ? 'border-white/20' : 'border-stone-200'
+          className={`${badgeHeightClass} flex items-center justify-center overflow-hidden shrink-0 border shadow-xs ${
+            variant === 'light'
+              ? 'bg-white/10 border-white/20'
+              : 'bg-stone-50 border-stone-200'
           }`}
         >
           <img
-            src={imageUrl}
-            alt={text}
+            src={resolvedImageUrl}
+            alt={`${text} ${highlight}`.trim()}
+            referrerPolicy="no-referrer"
             onError={() => setImageError(true)}
-            className="w-full h-full object-contain p-0.5"
+            className="h-full w-auto max-w-full object-contain"
           />
         </div>
       ) : (
         <div
-          className={`${badgeSizeClass} bg-gradient-to-tr from-red-800 to-red-600 flex items-center justify-center text-white shadow-md shadow-red-950/20 shrink-0`}
+          className={`${fallbackBoxClass} bg-gradient-to-tr from-red-800 to-red-600 flex items-center justify-center text-white shadow-md shadow-red-950/20 shrink-0`}
         >
           {renderIcon()}
         </div>

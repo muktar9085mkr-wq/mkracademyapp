@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.ViewGroup
 import android.webkit.*
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -48,6 +49,7 @@ class MainActivity : AppCompatActivity() {
 
     // Replace with your live custom/Netlify domain or Cloud Run URL
     private val websiteUrl = "https://ais-dev-thkxnkewcmofcvdrlseylg-476803681048.asia-southeast1.run.app"
+    private var lastLoadedUrl: String = websiteUrl
 
     companion object {
         private const val GOOGLE_DRIVE_PACKAGE = "com.google.android.apps.docs"
@@ -350,14 +352,83 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                if (!url.isNullOrBlank() && isTrustedOrigin(url)) {
+                    lastLoadedUrl = url
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if (!url.isNullOrBlank() && isTrustedOrigin(url)) {
+                    lastLoadedUrl = url
+                }
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 super.onReceivedError(view, request, error)
+                val isMainFrame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    request?.isForMainFrame == true
+                } else {
+                    true
+                }
+                if (isMainFrame) {
+                    val targetUrl = request?.url?.toString() ?: lastLoadedUrl
+                    val fallbackHtml = """
+                        <!doctype html>
+                        <html>
+                          <head>
+                            <meta charset="utf-8" />
+                            <meta name="viewport" content="width=device-width,initial-scale=1" />
+                            <title>MKR Academy</title>
+                          </head>
+                          <body style="font-family:sans-serif;background:#fafaf9;color:#1c1917;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;">
+                            <div style="max-width:360px;background:#fff;border:1px solid #e7e5e4;border-radius:20px;padding:24px;box-shadow:0 8px 24px rgba(0,0,0,0.06);">
+                              <div style="font-size:12px;font-weight:800;color:#b91c1c;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:8px;">MKR Academy</div>
+                              <h2 style="font-size:18px;font-weight:800;margin:0 0 8px 0;">Unable to Connect</h2>
+                              <p style="font-size:13px;color:#57534e;line-height:1.5;margin:0 0 18px 0;">Please check your mobile data or Wi-Fi connection and tap Retry.</p>
+                              <button onclick="window.location.replace('${targetUrl.replace("'", "")}')" style="width:100%;background:#b91c1c;color:#fff;border:none;border-radius:12px;padding:12px;font-size:13px;font-weight:700;">Retry</button>
+                            </div>
+                          </body>
+                        </html>
+                    """.trimIndent()
+                    view?.loadDataWithBaseURL(websiteUrl, fallbackHtml, "text/html", "UTF-8", null)
+                }
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val parent = view?.parent as? ViewGroup
+                    val layoutParams = view?.layoutParams
+                    val recoveryUrl = if (isTrustedOrigin(lastLoadedUrl)) lastLoadedUrl else websiteUrl
+
+                    try {
+                        view?.let { deadWebView ->
+                            deadWebView.removeJavascriptInterface("MKRAcademyAndroid")
+                            parent?.removeView(deadWebView)
+                            deadWebView.destroy()
+                        }
+
+                        val freshWebView = WebView(this@MainActivity).apply {
+                            id = R.id.webView
+                            if (layoutParams != null) {
+                                this.layoutParams = layoutParams
+                            }
+                        }
+                        parent?.addView(freshWebView)
+                        webView = freshWebView
+
+                        setupWebSettings()
+                        setupJavascriptBridge()
+                        setupWebViewClient()
+                        setupChromeClient()
+                        setupDownloadListener()
+                        webView.loadUrl(recoveryUrl)
+                    } catch (_: Exception) {
+                        recreate()
+                    }
+                    return true
+                }
+                return super.onRenderProcessGone(view, detail)
             }
         }
     }

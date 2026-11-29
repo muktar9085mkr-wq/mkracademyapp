@@ -9,7 +9,10 @@ export type SubjectType =
 export type ClassLevel =
   | 'Class 9'
   | 'Class 10'
-  | 'HSLC 2027';
+  | 'HSLC 2027'
+  | string;
+
+export type ThemeAccentPreset = 'crimson' | 'royal' | 'emerald' | 'indigo';
 
 export type MediumType = 'Assamese Medium' | 'English Medium' | 'Both Mediums';
 
@@ -226,6 +229,9 @@ export interface AppPublicSettings {
   banner: PromotionalBanner;
   social: SocialLinks;
   countdown?: CountdownSettings;
+  examYear?: string;
+  examBoardLabel?: string;
+  themePreset?: ThemeAccentPreset;
   announcement?: string;
   brandTagline?: string;
   youtubeChannelId?: string;

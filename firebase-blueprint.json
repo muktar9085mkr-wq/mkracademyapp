@@ -116,13 +116,16 @@
     },
     "AppPublicSettings": {
       "title": "AppPublicSettings",
-      "description": "Public branding, banner config, countdown config, and social contact links",
+      "description": "Public branding, banner config, countdown config, exam year/theme, and social contact links",
       "type": "object",
       "properties": {
         "banner": { "type": "object" },
         "social": { "type": "object" },
         "contact": { "type": "object" },
         "countdown": { "type": "object" },
+        "examYear": { "type": "string", "maxLength": 10 },
+        "examBoardLabel": { "type": "string", "maxLength": 40 },
+        "themePreset": { "type": "string", "enum": ["crimson", "royal", "emerald", "indigo"] },
         "announcement": { "type": "string" },
         "youtubeChannelId": { "type": "string", "maxLength": 200 },
         "updatedAt": { "type": "string" }

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -18,6 +18,7 @@ import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, ADMIN_EMAIL, testConnection } from '../firebase/config';
 import { UserProfile } from '../types';
 import { recordUserSession } from '../services/sessionService';
+import { appLogger, withTimeout } from '../utils/appLogger';
 import {
   isAndroidWebViewApp,
   hasNativeGoogleSignInBridge,
@@ -33,6 +34,7 @@ interface AuthContextType {
   authInitialized: boolean;
   authError: string | null;
   clearError: () => void;
+  retryAuthSync: () => Promise<void>;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
   registerWithEmail: (email: string, pass: string, name: string, phone: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
@@ -42,6 +44,18 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+function buildFallbackProfile(firebaseUser: User, isUserAdmin: boolean): UserProfile {
+  return {
+    uid: firebaseUser.uid,
+    displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Student',
+    email: firebaseUser.email || '',
+    phoneNumber: firebaseUser.phoneNumber || '',
+    role: isUserAdmin ? 'admin' : 'student',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString()
+  };
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
@@ -53,8 +67,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearError = () => setAuthError(null);
 
-  // Check admin privileges via email or admin document
-  const checkIsAdmin = async (currentUser: User | null): Promise<boolean> => {
+  // Check admin privileges via email or admin document (bounded timeout so UI never freezes)
+  const checkIsAdmin = useCallback(async (currentUser: User | null): Promise<boolean> => {
     if (!currentUser || !currentUser.email) return false;
 
     // Hardcoded authoritative bootstrap admin email
@@ -63,112 +77,198 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      const adminDoc = await getDoc(doc(db, 'admins', currentUser.uid));
+      const adminDoc = await withTimeout(
+        getDoc(doc(db, 'admins', currentUser.uid)),
+        5000,
+        'Admin status lookup'
+      );
       if (adminDoc.exists()) {
         return true;
       }
-    } catch {
-      // Ignore if document not accessible
+    } catch (err) {
+      appLogger.authWarn('Admin document check skipped due to timeout or permissions', err);
     }
 
     return false;
-  };
+  }, []);
 
-  // Sync profile from Firestore
-  const syncProfile = async (firebaseUser: User) => {
+  // Sync profile from Firestore with timeout + resilient local fallback
+  const syncProfile = useCallback(async (firebaseUser: User) => {
+    const isEmailBootstrapAdmin =
+      firebaseUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+
     try {
-      const userRef = doc(db, 'users', firebaseUser.uid);
-      const userSnap = await getDoc(userRef);
-
       const isUserAdmin = await checkIsAdmin(firebaseUser);
       setIsAdmin(isUserAdmin);
 
+      const userRef = doc(db, 'users', firebaseUser.uid);
+      const userSnap = await withTimeout(getDoc(userRef), 6000, 'Profile fetch');
+
       if (userSnap.exists()) {
         const existing = userSnap.data() as UserProfile;
-        // If profile previously lacked name or had placeholder, update with Google details
         if ((!existing.displayName || existing.displayName === 'Student') && firebaseUser.displayName) {
           try {
-            await updateDoc(userRef, {
-              displayName: firebaseUser.displayName,
-              updatedAt: new Date().toISOString()
-            });
+            await withTimeout(
+              updateDoc(userRef, {
+                displayName: firebaseUser.displayName,
+                updatedAt: new Date().toISOString()
+              }),
+              4000,
+              'Profile display name sync'
+            );
             existing.displayName = firebaseUser.displayName;
           } catch {
-            // Ignore if updateDoc restricted
+            // Non-fatal
           }
         }
         setProfile(existing);
       } else {
-        // Create initial profile in Firestore
-        const newProfile: UserProfile = {
-          uid: firebaseUser.uid,
-          displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Student',
-          email: firebaseUser.email || '',
-          phoneNumber: firebaseUser.phoneNumber || '',
-          role: isUserAdmin ? 'admin' : 'student',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        };
-        await setDoc(userRef, newProfile);
+        const newProfile = buildFallbackProfile(firebaseUser, isUserAdmin);
         setProfile(newProfile);
+        await withTimeout(setDoc(userRef, newProfile), 6000, 'Profile creation');
       }
 
-      // If user is verified admin, ensure admin doc exists in admins collection
       if (isUserAdmin) {
         try {
-          await setDoc(doc(db, 'admins', firebaseUser.uid), {
-            email: firebaseUser.email,
-            addedAt: new Date().toISOString(),
-            role: 'superadmin'
-          }, { merge: true });
+          await withTimeout(
+            setDoc(
+              doc(db, 'admins', firebaseUser.uid),
+              {
+                email: firebaseUser.email,
+                addedAt: new Date().toISOString(),
+                role: 'superadmin'
+              },
+              { merge: true }
+            ),
+            4000,
+            'Admin record bootstrap'
+          );
         } catch (e) {
-          console.warn('Could not bootstrap admins collection doc:', e);
+          appLogger.authWarn('Could not bootstrap admins collection doc', e);
         }
       }
     } catch (err: any) {
-      console.error('Error syncing profile:', err);
+      appLogger.authWarn('Profile sync fell back to Firebase Auth user data', err, {
+        uid: firebaseUser.uid
+      });
+      setIsAdmin((prev) => prev || isEmailBootstrapAdmin);
+      setProfile((prev) => prev || buildFallbackProfile(firebaseUser, isEmailBootstrapAdmin));
     }
-  };
+  }, [checkIsAdmin]);
+
+  const retryAuthSync = useCallback(async () => {
+    const current = auth.currentUser;
+    if (current) {
+      setUser(current);
+      await syncProfile(current);
+    }
+    setAuthInitialized(true);
+    setLoading(false);
+  }, [syncProfile]);
 
   useEffect(() => {
-    testConnection();
+    let isMounted = true;
+    let unsubscribe: (() => void) | null = null;
 
-    // Check for incoming redirect sign-in result (mobile / popup-blocked fallback)
-    getRedirectResult(auth)
-      .then(async (result) => {
-        if (result && result.user) {
-          setUser(result.user);
-          await syncProfile(result.user);
+    // Non-blocking connectivity check
+    testConnection().catch(() => {});
+
+    // Hard safety timeout so public/protected routes NEVER remain stuck on initial auth check
+    const authWatchdog = setTimeout(() => {
+      if (isMounted) {
+        appLogger.authWarn('Auth initialization safety timer elapsed; releasing UI');
+        setLoading(false);
+        setAuthInitialized(true);
+      }
+    }, 7000);
+
+    const startAuthFlow = async () => {
+      // Resolve redirect sign-in first (if returning from Google OAuth redirect) without blocking forever
+      try {
+        const redirectResult = await withTimeout(
+          getRedirectResult(auth),
+          5000,
+          'OAuth redirect check'
+        );
+        if (isMounted && redirectResult && redirectResult.user) {
+          setUser(redirectResult.user);
+          await syncProfile(redirectResult.user);
         }
-      })
-      .catch((err) => {
-        if (err && err.code) {
-          console.warn('Redirect sign-in error:', err);
+      } catch (err: any) {
+        if (isMounted && err && err.code) {
+          appLogger.auth('Redirect sign-in error', err, { code: err.code });
           const msg = getFriendlyErrorMessage(err.code, err.message);
           setAuthError(msg);
         }
-      });
-
-    // Single source of truth for authentication state
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      setUser(currentUser);
-      if (currentUser) {
-        try {
-          await syncProfile(currentUser);
-          recordUserSession(currentUser).catch(() => {});
-        } catch (err) {
-          console.warn('Could not sync user profile in onAuthStateChanged:', err);
-        }
-      } else {
-        setProfile(null);
-        setIsAdmin(false);
       }
-      setLoading(false);
-      setAuthInitialized(true);
-    });
 
-    return () => unsubscribe();
-  }, []);
+      if (!isMounted) return;
+
+      // Single source of truth for authentication state
+      try {
+        unsubscribe = onAuthStateChanged(
+          auth,
+          async (currentUser) => {
+            if (!isMounted) return;
+            setUser(currentUser);
+
+            // Immediately set baseline fallback state so UI stays responsive even if Firestore is slow
+            if (currentUser) {
+              const bootstrapAdmin =
+                currentUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+              setProfile((prev) =>
+                prev && prev.uid === currentUser.uid
+                  ? prev
+                  : buildFallbackProfile(currentUser, bootstrapAdmin)
+              );
+              if (bootstrapAdmin) setIsAdmin(true);
+
+              try {
+                await syncProfile(currentUser);
+                recordUserSession(currentUser).catch(() => {});
+              } catch (err) {
+                appLogger.authWarn('Could not sync user profile in onAuthStateChanged', err);
+              }
+            } else {
+              setProfile(null);
+              setIsAdmin(false);
+            }
+
+            if (isMounted) {
+              clearTimeout(authWatchdog);
+              setLoading(false);
+              setAuthInitialized(true);
+            }
+          },
+          (authErr) => {
+            appLogger.auth('onAuthStateChanged listener error', authErr);
+            if (isMounted) {
+              clearTimeout(authWatchdog);
+              setLoading(false);
+              setAuthInitialized(true);
+            }
+          }
+        );
+      } catch (listenerErr) {
+        appLogger.auth('Failed to attach onAuthStateChanged listener', listenerErr);
+        if (isMounted) {
+          clearTimeout(authWatchdog);
+          setLoading(false);
+          setAuthInitialized(true);
+        }
+      }
+    };
+
+    startAuthFlow();
+
+    return () => {
+      isMounted = false;
+      clearTimeout(authWatchdog);
+      if (unsubscribe) {
+        unsubscribe();
+      }
+    };
+  }, [syncProfile]);
 
   const loginWithEmail = async (email: string, pass: string) => {
     setLoading(true);
@@ -349,6 +449,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authInitialized,
         authError,
         clearError,
+        retryAuthSync,
         loginWithEmail,
         registerWithEmail,
         loginWithGoogle,

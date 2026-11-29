@@ -13,7 +13,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { SocialLinks, AppPublicSettings } from '../../types';
-import { formatWhatsAppDigits } from '../../services/settingsService';
+import { formatWhatsAppDigits, getEffectiveExamTitle } from '../../services/settingsService';
 import { BrandLogo } from './BrandLogo';
 import { PolicyType } from './PolicyModal';
 
@@ -33,6 +33,7 @@ export const Footer: React.FC<FooterProps> = ({
   settings
 }) => {
   const currentYear = new Date().getFullYear();
+  const examTitle = getEffectiveExamTitle(settings);
 
   const effectiveSocial = socialLinks || settings?.social;
   const whatsappNumber = formatWhatsAppDigits(effectiveSocial?.whatsapp);
@@ -48,7 +49,7 @@ export const Footer: React.FC<FooterProps> = ({
   const isEmailEnabled = effectiveSocial?.emailEnabled !== false && Boolean(contactEmail);
 
   return (
-    <footer className="w-full max-w-full overflow-hidden bg-stone-900 text-stone-300 pt-12 md:pt-16 pb-12 border-t border-stone-800">
+    <footer className="w-full max-w-full overflow-hidden bg-stone-900 text-stone-300 pt-12 md:pt-16 pb-[calc(5.75rem+env(safe-area-inset-bottom,0px))] md:pb-12 border-t border-stone-800">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* ==============================================================
@@ -63,7 +64,7 @@ export const Footer: React.FC<FooterProps> = ({
             <p className="text-stone-300 text-xs leading-relaxed">
               <span className="font-semibold text-white">Quality Notes. Better Preparation. Better Results.</span>
               <br />
-              Dedicated educational digital notes and preparation platform for Class 10 & 9 students and HSLC 2027 aspirants in Assamese and English mediums.
+              Dedicated educational digital notes and preparation platform for Class 10 & 9 students and {examTitle} aspirants in Assamese and English mediums.
             </p>
 
             {/* About MKR Academy Action Button */}
@@ -183,7 +184,7 @@ export const Footer: React.FC<FooterProps> = ({
             <p className="text-stone-300 text-sm leading-relaxed max-w-sm">
               <span className="font-semibold text-white">Quality Notes. Better Preparation. Better Results.</span>
               <br />
-              Dedicated educational digital notes and preparation platform for Class 10 & 9 students and HSLC 2027 aspirants. Prepared meticulously in both Assamese and English mediums by experienced subject educators.
+              Dedicated educational digital notes and preparation platform for Class 10 & 9 students and {examTitle} aspirants. Prepared meticulously in both Assamese and English mediums by experienced subject educators.
             </p>
 
             {/* Quick Action Social Buttons (Only if enabled) */}
@@ -305,10 +306,10 @@ export const Footer: React.FC<FooterProps> = ({
             <ul className="space-y-2 text-sm">
               <li>
                 <button
-                  onClick={() => onNavigate('browse', { classLevel: 'HSLC 2027' })}
+                  onClick={() => onNavigate('browse', { classLevel: examTitle })}
                   className="text-red-400 hover:text-red-300 font-semibold transition-colors flex items-center space-x-1"
                 >
-                  <span>HSLC 2027 Target</span>
+                  <span>{examTitle} Target</span>
                   <ArrowRight className="w-3 h-3" />
                 </button>
               </li>

@@ -32,6 +32,59 @@ var init_firebase_applet_config = __esm({
   }
 });
 
+// src/utils/appLogger.ts
+function formatContext(meta) {
+  const base = {
+    ts: (/* @__PURE__ */ new Date()).toISOString(),
+    online: typeof navigator !== "undefined" ? navigator.onLine : true,
+    path: typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : ""
+  };
+  return meta ? { ...base, ...meta } : base;
+}
+function logMessage(level, category, message, err, meta) {
+  const prefix = `[MKR:${category}] ${message}`;
+  const context = formatContext(meta);
+  if (level === "error") {
+    console.error(prefix, {
+      ...context,
+      error: err instanceof Error ? { name: err.name, message: err.message, stack: err.stack?.slice(0, 600) } : err
+    });
+  } else if (level === "warn") {
+    console.warn(prefix, {
+      ...context,
+      error: err instanceof Error ? err.message : err
+    });
+  } else {
+    console.info(prefix, context);
+  }
+}
+function withTimeout(promise, timeoutMs, label) {
+  let timerId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1e3)}s`));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timerId !== void 0) clearTimeout(timerId);
+  });
+}
+var appLogger;
+var init_appLogger = __esm({
+  "src/utils/appLogger.ts"() {
+    appLogger = {
+      firebase: (msg, err, meta) => logMessage(err ? "error" : "info", "FIREBASE", msg, err, meta),
+      firebaseWarn: (msg, err, meta) => logMessage("warn", "FIREBASE", msg, err, meta),
+      auth: (msg, err, meta) => logMessage(err ? "error" : "info", "AUTH", msg, err, meta),
+      authWarn: (msg, err, meta) => logMessage("warn", "AUTH", msg, err, meta),
+      api: (msg, err, meta) => logMessage(err ? "error" : "info", "API", msg, err, meta),
+      render: (msg, err, meta) => logMessage("error", "RENDER", msg, err, meta),
+      sw: (msg, err, meta) => logMessage(err ? "warn" : "info", "SW", msg, err, meta),
+      nav: (msg, err, meta) => logMessage(err ? "warn" : "info", "MOBILE_NAV", msg, err, meta)
+    };
+  }
+});
+
 // src/firebase/config.ts
 var config_exports = {};
 __export(config_exports, {
@@ -47,8 +100,45 @@ __export(config_exports, {
 });
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore, doc, getDocFromServer, setLogLevel } from "firebase/firestore";
+import {
+  getFirestore,
+  initializeFirestore,
+  doc,
+  getDocFromServer,
+  setLogLevel
+} from "firebase/firestore";
 import { getStorage } from "firebase/storage";
+function getOrInitializeFirebase() {
+  if (globalStore.__MKR_FIREBASE_SINGLETON__) {
+    return globalStore.__MKR_FIREBASE_SINGLETON__;
+  }
+  const firebaseApp = getApps().length === 0 ? initializeApp(resolvedFirebaseConfig) : getApp();
+  const firebaseAuth = getAuth(firebaseApp);
+  let firestoreDb;
+  try {
+    firestoreDb = initializeFirestore(
+      firebaseApp,
+      { experimentalAutoDetectLongPolling: true },
+      firestoreDatabaseId
+    );
+  } catch (initErr) {
+    appLogger.firebaseWarn("Firestore already initialized; reusing existing instance", initErr);
+    firestoreDb = firestoreDatabaseId ? getFirestore(firebaseApp, firestoreDatabaseId) : getFirestore(firebaseApp);
+  }
+  const firebaseStorage = getStorage(firebaseApp);
+  try {
+    setLogLevel("error");
+  } catch {
+  }
+  const singleton = {
+    app: firebaseApp,
+    auth: firebaseAuth,
+    db: firestoreDb,
+    storage: firebaseStorage
+  };
+  globalStore.__MKR_FIREBASE_SINGLETON__ = singleton;
+  return singleton;
+}
 function handleFirestoreError(error, operationType, path3) {
   const currentUser = auth.currentUser;
   const errInfo = {
@@ -67,24 +157,41 @@ function handleFirestoreError(error, operationType, path3) {
       })) || []
     }
   };
+  appLogger.firebase("Firestore Error", error, { operationType, path: path3 });
   console.error("Firestore Error:", JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 async function testConnection() {
   try {
-    await getDocFromServer(doc(db, "test", "connection"));
+    await withTimeout(
+      getDocFromServer(doc(db, "test", "connection")),
+      12e3,
+      "Firestore connection test"
+    );
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes("the client is offline")) {
-      console.warn("Firebase client is offline or initializing.");
+    const msg = error instanceof Error ? error.message : String(error || "");
+    const code = error?.code || "";
+    if (code === "permission-denied" || msg.includes("Missing or insufficient permissions")) {
+      return true;
     }
+    if (msg.includes("the client is offline")) {
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        console.error("Please check your Firebase configuration.");
+      } else {
+        appLogger.firebaseWarn("Firebase client is currently offline; using local fallback");
+      }
+      return false;
+    }
+    appLogger.firebaseWarn("Firestore connectivity check delayed (using fallback/cache)", error);
     return false;
   }
 }
-var getEnvVar, resolvedFirebaseConfig, firestoreDatabaseId, app, auth, db, storage, ADMIN_EMAIL, OperationType;
+var getEnvVar, resolvedFirebaseConfig, firestoreDatabaseId, globalStore, firebaseInstances, app, auth, db, storage, ADMIN_EMAIL, OperationType;
 var init_config = __esm({
   "src/firebase/config.ts"() {
     init_firebase_applet_config();
+    init_appLogger();
     getEnvVar = (key) => {
       if (typeof import.meta !== "undefined" && import.meta.env) {
         return import.meta.env[key];
@@ -104,14 +211,12 @@ var init_config = __esm({
       measurementId: getEnvVar("VITE_FIREBASE_MEASUREMENT_ID") || firebase_applet_config_default.measurementId
     };
     firestoreDatabaseId = getEnvVar("VITE_FIREBASE_DATABASE_ID") || firebase_applet_config_default.firestoreDatabaseId;
-    app = getApps().length === 0 ? initializeApp(resolvedFirebaseConfig) : getApp();
-    auth = getAuth(app);
-    db = firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
-    storage = getStorage(app);
-    try {
-      setLogLevel("error");
-    } catch {
-    }
+    globalStore = globalThis;
+    firebaseInstances = getOrInitializeFirebase();
+    app = firebaseInstances.app;
+    auth = firebaseInstances.auth;
+    db = firebaseInstances.db;
+    storage = firebaseInstances.storage;
     ADMIN_EMAIL = "muktar9085mkr@gmail.com";
     OperationType = /* @__PURE__ */ ((OperationType2) => {
       OperationType2["CREATE"] = "create";
@@ -135,7 +240,7 @@ import { fileURLToPath as fileURLToPath2 } from "url";
 // src/server/api.ts
 init_config();
 import express, { Router } from "express";
-import crypto from "crypto";
+import crypto2 from "crypto";
 import dotenv from "dotenv";
 import { doc as doc7, getDoc as getDoc5, collection as collection3, setDoc as setDoc4, getDocs as getDocs3, updateDoc as updateDoc2, query as query3, where as where2, orderBy as orderBy3, limit as limit2, increment } from "firebase/firestore";
 
@@ -146,9 +251,19 @@ function getRecentSecurityAlerts(limitCount = 50) {
 }
 
 // src/server/paymentReconciliation.ts
+function normalizeSecretEnv(val) {
+  if (!val || typeof val !== "string") return "";
+  return val.trim().replace(/^["']|["']$/g, "").trim();
+}
 async function queryRazorpayPaymentStatus(params) {
-  const keyId = params.keyId || process.env.RAZORPAY_KEY_ID || "rzp_live_TqPdwQmi6yOprh";
-  const keySecret = params.keySecret || process.env.RAZORPAY_KEY_SECRET || "eIJMyjZbJkBgLgWB59HYX7hn";
+  const keyId = normalizeSecretEnv(params.keyId || process.env.RAZORPAY_KEY_ID);
+  const keySecret = normalizeSecretEnv(params.keySecret || process.env.RAZORPAY_KEY_SECRET);
+  if (!keyId || !keySecret) {
+    return {
+      status: "uncertain",
+      error: "RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET is not configured on the server."
+    };
+  }
   const authHeader = "Basic " + Buffer.from(`${keyId}:${keySecret}`).toString("base64");
   const headers = {
     "Content-Type": "application/json",
@@ -1759,7 +1874,7 @@ function formatProductDescription(product, sellingRupees, isFree) {
   const baseText = raw.length > maxBaseLen ? raw.slice(0, maxBaseLen - 1).trimEnd() + "\u2026" : raw;
   return `${baseText}${suffix}`.trim();
 }
-async function withTimeout(promise, ms) {
+async function withTimeout2(promise, ms) {
   let timer;
   try {
     return await Promise.race([
@@ -1777,7 +1892,7 @@ async function withTimeout(promise, ms) {
 async function fetchProductForOg(rawProductId) {
   const productId = sanitizeId(rawProductId);
   if (!productId) return null;
-  const productSnap = await withTimeout(
+  const productSnap = await withTimeout2(
     getDoc4(doc6(db, "products", productId)),
     FIRESTORE_FETCH_TIMEOUT_MS
   );
@@ -1786,7 +1901,7 @@ async function fetchProductForOg(rawProductId) {
     if (data.published === false) return null;
     return { ...data, id: productSnap.id };
   }
-  const freeSnap = await withTimeout(
+  const freeSnap = await withTimeout2(
     getDoc4(doc6(db, "freeNotes", productId)),
     FIRESTORE_FETCH_TIMEOUT_MS
   );
@@ -1980,9 +2095,528 @@ async function renderProductPageHtml(rawProductId, req, baseHtmlOverride) {
   return injectOgMetaIntoHtml(baseHtml, meta, origin, fallbackPath);
 }
 
+// src/server/razorpaySignatureLogger.ts
+init_firebase_applet_config();
+import crypto from "crypto";
+var RAZORPAY_VERIFICATION_LOGS_COLLECTION = "razorpay_verification_logs";
+var MAX_IN_MEMORY_LOGS = 200;
+var FIRESTORE_REQUEST_TIMEOUT_MS = 5e3;
+var recentSignatureVerificationLogs = [];
+function clampString(value, maxLen) {
+  if (typeof value !== "string") {
+    if (value === null || value === void 0) return "";
+    return String(value).slice(0, maxLen);
+  }
+  return value.length > maxLen ? value.slice(0, maxLen) : value;
+}
+function getFirestoreDatabaseConfig() {
+  const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || firebase_applet_config_default.projectId || "").trim();
+  const databaseId = (process.env.VITE_FIREBASE_DATABASE_ID || firebase_applet_config_default.firestoreDatabaseId || "(default)").trim();
+  return { projectId, databaseId };
+}
+function encodeFirestoreFields(record) {
+  const fields = {};
+  for (const [key, val] of Object.entries(record)) {
+    if (typeof val === "boolean") {
+      fields[key] = { booleanValue: val };
+    } else if (typeof val === "number") {
+      fields[key] = Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+    } else {
+      fields[key] = { stringValue: String(val ?? "") };
+    }
+  }
+  return fields;
+}
+function decodeFirestoreDocument(docJson) {
+  const f = docJson?.fields;
+  if (!f || typeof f !== "object") return null;
+  const str = (k, fallback = "") => typeof f[k]?.stringValue === "string" ? f[k].stringValue : fallback;
+  const bool = (k, fallback = false) => typeof f[k]?.booleanValue === "boolean" ? f[k].booleanValue : fallback;
+  const num = (k, fallback = 0) => {
+    if (f[k]?.integerValue !== void 0) return Number(f[k].integerValue) || fallback;
+    if (f[k]?.doubleValue !== void 0) return Number(f[k].doubleValue) || fallback;
+    return fallback;
+  };
+  return {
+    logId: str("logId"),
+    uid: str("uid"),
+    userEmail: str("userEmail"),
+    attemptType: str("attemptType", "checkout_verify"),
+    status: str("status", "failed"),
+    failureCode: str("failureCode"),
+    failureReason: str("failureReason"),
+    orderId: str("orderId"),
+    productId: str("productId"),
+    razorpayOrderId: str("razorpayOrderId"),
+    razorpayPaymentId: str("razorpayPaymentId"),
+    rawInputString: str("rawInputString"),
+    generatedSignature: str("generatedSignature"),
+    receivedSignature: str("receivedSignature"),
+    signaturesMatch: bool("signaturesMatch"),
+    matchedWebhookSecretInstead: bool("matchedWebhookSecretInstead"),
+    keyIdConfigured: bool("keyIdConfigured"),
+    keyIdPrefix: str("keyIdPrefix"),
+    keyMode: str("keyMode", "unknown"),
+    keySecretLength: num("keySecretLength"),
+    payloadFormat: str("payloadFormat", "missing"),
+    alreadyProcessed: bool("alreadyProcessed"),
+    createdAt: str("createdAt")
+  };
+}
+function buildRawSignatureInputString(razorpayOrderId, razorpayPaymentId) {
+  return `${razorpayOrderId || ""}|${razorpayPaymentId || ""}`;
+}
+function computeRazorpayHmacSignature(rawInputString, keySecret) {
+  if (!keySecret) return "";
+  return crypto.createHmac("sha256", keySecret).update(rawInputString).digest("hex");
+}
+function detectRazorpayPayloadFormat(body) {
+  if (!body || typeof body !== "object") return "missing";
+  const hasSnake = Boolean(body.razorpay_order_id || body.razorpay_payment_id || body.razorpay_signature);
+  const hasCamel = Boolean(body.razorpayOrderId || body.razorpayPaymentId || body.razorpaySignature);
+  if (hasSnake && hasCamel) return "mixed";
+  if (hasSnake) return "snake_case";
+  if (hasCamel) return "camelCase";
+  return "missing";
+}
+async function logRazorpaySignatureVerificationAttempt(input) {
+  const logId = `rzp_sig_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const createdAt = (/* @__PURE__ */ new Date()).toISOString();
+  const keySecretLength = Math.min(512, Math.max(0, Number(input.keySecretLength) || 0));
+  const keyIdPrefix = clampString(input.keyIdPrefix || "", 32);
+  const record = {
+    logId,
+    uid: clampString(input.uid || "anonymous", 128),
+    userEmail: clampString(input.userEmail || "", 150),
+    attemptType: input.attemptType === "webhook_verify" ? "webhook_verify" : "checkout_verify",
+    status: input.status === "verified" ? "verified" : "failed",
+    failureCode: clampString(input.failureCode || (input.status === "verified" ? "NONE" : "UNKNOWN"), 80),
+    failureReason: clampString(input.failureReason || "", 500),
+    orderId: clampString(input.orderId || "", 128),
+    productId: clampString(input.productId || "", 128),
+    razorpayOrderId: clampString(input.razorpayOrderId || "", 128),
+    razorpayPaymentId: clampString(input.razorpayPaymentId || "", 128),
+    rawInputString: clampString(input.rawInputString || "", 300),
+    generatedSignature: clampString(input.generatedSignature || "", 256),
+    receivedSignature: clampString(input.receivedSignature || "", 256),
+    signaturesMatch: Boolean(input.signaturesMatch),
+    matchedWebhookSecretInstead: Boolean(input.matchedWebhookSecretInstead),
+    keyIdConfigured: Boolean(keyIdPrefix),
+    keyIdPrefix,
+    keyMode: input.keyMode || "unknown",
+    keySecretLength,
+    payloadFormat: input.payloadFormat || "missing",
+    alreadyProcessed: Boolean(input.alreadyProcessed),
+    createdAt
+  };
+  recentSignatureVerificationLogs.unshift(record);
+  if (recentSignatureVerificationLogs.length > MAX_IN_MEMORY_LOGS) {
+    recentSignatureVerificationLogs.length = MAX_IN_MEMORY_LOGS;
+  }
+  console.log(
+    `[RAZORPAY_SIG_AUDIT] logId=${record.logId} status=${record.status} code=${record.failureCode} uid=${record.uid} orderId=${record.orderId || "N/A"} rawInput="${record.rawInputString}" generatedSig="${record.generatedSignature}" receivedSig="${record.receivedSignature}" match=${record.signaturesMatch} webhookSecretMatch=${record.matchedWebhookSecretInstead}`
+  );
+  const authToken = input.authToken?.trim();
+  if (!authToken) {
+    return {
+      loggedToFirestore: false,
+      logId,
+      record,
+      firestoreError: "Skipped Firestore REST write: no Firebase caller authToken supplied"
+    };
+  }
+  const { projectId, databaseId } = getFirestoreDatabaseConfig();
+  if (!projectId) {
+    return {
+      loggedToFirestore: false,
+      logId,
+      record,
+      firestoreError: "Missing Firebase projectId configuration"
+    };
+  }
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/${RAZORPAY_VERIFICATION_LOGS_COLLECTION}?documentId=${encodeURIComponent(logId)}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), FIRESTORE_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        fields: encodeFirestoreFields(record)
+      })
+    });
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => "");
+      const errMsg = `Firestore REST write failed (HTTP ${response.status}): ${errBody.slice(0, 300)}`;
+      console.warn(`[RAZORPAY_SIG_AUDIT_WARN] ${errMsg}`);
+      return {
+        loggedToFirestore: false,
+        logId,
+        record,
+        firestoreError: errMsg
+      };
+    }
+    return {
+      loggedToFirestore: true,
+      logId,
+      record
+    };
+  } catch (err) {
+    const errMsg = err?.message || "Unknown Firestore REST write error";
+    console.warn(`[RAZORPAY_SIG_AUDIT_WARN] Failed writing log ${logId} to Firestore:`, errMsg);
+    return {
+      loggedToFirestore: false,
+      logId,
+      record,
+      firestoreError: errMsg
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function fetchRazorpaySignatureVerificationLogs(options) {
+  const maxItems = Math.min(100, Math.max(1, Number(options?.limit) || 50));
+  const mergedMap = /* @__PURE__ */ new Map();
+  for (const item of recentSignatureVerificationLogs) {
+    mergedMap.set(item.logId, item);
+  }
+  const authToken = options?.authToken?.trim();
+  const { projectId, databaseId } = getFirestoreDatabaseConfig();
+  let fetchedFromFirestore = false;
+  if (authToken && projectId) {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/${RAZORPAY_VERIFICATION_LOGS_COLLECTION}?pageSize=${maxItems}&orderBy=${encodeURIComponent("createdAt desc")}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), FIRESTORE_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${authToken}`
+        }
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const docs = Array.isArray(data?.documents) ? data.documents : [];
+        for (const docItem of docs) {
+          const decoded = decodeFirestoreDocument(docItem);
+          if (decoded && decoded.logId) {
+            mergedMap.set(decoded.logId, decoded);
+          }
+        }
+        fetchedFromFirestore = true;
+      }
+    } catch (err) {
+      console.warn("[RAZORPAY_SIG_AUDIT_WARN] Could not query Firestore signature logs:", err);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  const logs = Array.from(mergedMap.values()).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || "")).slice(0, maxItems);
+  return {
+    logs,
+    source: fetchedFromFirestore ? "firestore_and_memory" : "memory_only"
+  };
+}
+
+// src/server/purchasePersistence.ts
+init_firebase_applet_config();
+var FIRESTORE_TIMEOUT_MS = 6e3;
+function getFirestoreDbTarget() {
+  const projectId = (process.env.VITE_FIREBASE_PROJECT_ID || firebase_applet_config_default.projectId || "").trim();
+  const databaseId = (process.env.VITE_FIREBASE_DATABASE_ID || firebase_applet_config_default.firestoreDatabaseId || "(default)").trim();
+  return { projectId, databaseId };
+}
+function encodeFsValue(val) {
+  if (val === null || val === void 0) {
+    return { nullValue: null };
+  }
+  if (typeof val === "boolean") {
+    return { booleanValue: val };
+  }
+  if (typeof val === "number") {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === "string") {
+    return { stringValue: val };
+  }
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: val.length > 0 ? { values: val.map((item) => encodeFsValue(item)) } : {}
+    };
+  }
+  if (typeof val === "object") {
+    const fields = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== void 0) {
+        fields[k] = encodeFsValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+function decodeFsValue(fsVal) {
+  if (!fsVal || typeof fsVal !== "object") return void 0;
+  if ("stringValue" in fsVal) return fsVal.stringValue;
+  if ("booleanValue" in fsVal) return fsVal.booleanValue;
+  if ("integerValue" in fsVal) return Number(fsVal.integerValue);
+  if ("doubleValue" in fsVal) return Number(fsVal.doubleValue);
+  if ("nullValue" in fsVal) return null;
+  if ("arrayValue" in fsVal) {
+    const arr = fsVal.arrayValue?.values;
+    return Array.isArray(arr) ? arr.map(decodeFsValue) : [];
+  }
+  if ("mapValue" in fsVal) {
+    const out = {};
+    const fields = fsVal.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFsValue(v);
+    }
+    return out;
+  }
+  return void 0;
+}
+function decodeFsDoc(docJson) {
+  if (!docJson?.fields || typeof docJson.fields !== "object") return null;
+  const out = {};
+  for (const [k, v] of Object.entries(docJson.fields)) {
+    out[k] = decodeFsValue(v);
+  }
+  return out;
+}
+async function firestoreRestFetch(url, options) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FIRESTORE_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function persistVerifiedOrderAndPurchase(params) {
+  const purchaseId = `pur_${params.uid}_${params.productId}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const fallbackPurchase = {
+    id: purchaseId,
+    uid: params.uid,
+    productId: params.productId,
+    orderId: params.orderId,
+    razorpayOrderId: params.razorpayOrderId,
+    razorpayPaymentId: params.razorpayPaymentId,
+    paymentStatus: "PAID",
+    productTitle: params.productTitle,
+    coverImagePath: params.coverImagePath,
+    driveFileLink: params.driveFileLink || "",
+    pdfStoragePath: params.pdfStoragePath || "",
+    pdfList: Array.isArray(params.pdfList) ? params.pdfList : [],
+    entitlementStatus: "active",
+    approvalMethod: "razorpay_automatic",
+    purchasedAt: params.verifiedAt,
+    createdAt: params.verifiedAt
+  };
+  const token = (params.authToken || "").trim();
+  const { projectId, databaseId } = getFirestoreDbTarget();
+  if (!token || !projectId) {
+    return {
+      synced: false,
+      alreadyPurchased: false,
+      purchase: fallbackPurchase,
+      error: "Missing Firebase auth token or project ID for server-side Firestore sync"
+    };
+  }
+  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents`;
+  const authHeaders = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`
+  };
+  try {
+    const getPurchaseRes = await firestoreRestFetch(
+      `${baseDocUrl}/purchases/${encodeURIComponent(purchaseId)}`,
+      { method: "GET", headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (getPurchaseRes.ok) {
+      const existingPurchaseDoc = decodeFsDoc(await getPurchaseRes.json());
+      if (existingPurchaseDoc && existingPurchaseDoc.entitlementStatus === "active") {
+        const patchOrderParams = [
+          "status",
+          "razorpayPaymentId",
+          "razorpayOrderId",
+          "razorpaySignature",
+          "verifiedAt",
+          "updatedAt",
+          "approvalMethod"
+        ].map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join("&");
+        await firestoreRestFetch(
+          `${baseDocUrl}/orders/${encodeURIComponent(params.orderId)}?${patchOrderParams}`,
+          {
+            method: "PATCH",
+            headers: authHeaders,
+            body: JSON.stringify({
+              fields: encodeFsValue({
+                status: "paid",
+                razorpayPaymentId: params.razorpayPaymentId,
+                razorpayOrderId: params.razorpayOrderId,
+                razorpaySignature: params.razorpaySignature,
+                verifiedAt: params.verifiedAt,
+                updatedAt: params.verifiedAt,
+                approvalMethod: "razorpay_automatic"
+              }).mapValue.fields
+            })
+          }
+        ).catch(() => {
+        });
+        return {
+          synced: true,
+          alreadyPurchased: true,
+          purchase: existingPurchaseDoc
+        };
+      }
+    }
+    const getOrderRes = await firestoreRestFetch(
+      `${baseDocUrl}/orders/${encodeURIComponent(params.orderId)}`,
+      { method: "GET", headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (getOrderRes.status === 404) {
+      const pendingOrderDoc = {
+        id: params.orderId,
+        uid: params.uid,
+        studentName: params.studentName || "MKR Student",
+        studentEmail: params.userEmail || "",
+        studentPhone: "0000000000",
+        productId: params.productId,
+        productTitleSnapshot: params.productTitle,
+        amountPaise: Math.max(100, Number(params.amountPaise) || 100),
+        currency: "INR",
+        razorpayOrderId: params.razorpayOrderId,
+        status: "pending",
+        createdAt: params.verifiedAt,
+        updatedAt: params.verifiedAt
+      };
+      const createOrderRes = await firestoreRestFetch(
+        `${baseDocUrl}/orders?documentId=${encodeURIComponent(params.orderId)}`,
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            fields: encodeFsValue(pendingOrderDoc).mapValue.fields
+          })
+        }
+      );
+      if (!createOrderRes.ok) {
+        const errText = await createOrderRes.text().catch(() => "");
+        return {
+          synced: false,
+          alreadyPurchased: false,
+          purchase: fallbackPurchase,
+          error: `Order creation failed (HTTP ${createOrderRes.status}): ${errText.slice(0, 250)}`
+        };
+      }
+    } else if (!getOrderRes.ok) {
+      const errText = await getOrderRes.text().catch(() => "");
+      return {
+        synced: false,
+        alreadyPurchased: false,
+        purchase: fallbackPurchase,
+        error: `Order lookup failed (HTTP ${getOrderRes.status}): ${errText.slice(0, 250)}`
+      };
+    }
+    const orderUpdateMask = [
+      "status",
+      "razorpayPaymentId",
+      "razorpayOrderId",
+      "razorpaySignature",
+      "verifiedAt",
+      "updatedAt",
+      "approvalMethod"
+    ].map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join("&");
+    const patchOrderRes = await firestoreRestFetch(
+      `${baseDocUrl}/orders/${encodeURIComponent(params.orderId)}?${orderUpdateMask}`,
+      {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({
+          fields: encodeFsValue({
+            status: "paid",
+            razorpayPaymentId: params.razorpayPaymentId,
+            razorpayOrderId: params.razorpayOrderId,
+            razorpaySignature: params.razorpaySignature,
+            verifiedAt: params.verifiedAt,
+            updatedAt: params.verifiedAt,
+            approvalMethod: "razorpay_automatic"
+          }).mapValue.fields
+        })
+      }
+    );
+    if (!patchOrderRes.ok) {
+      const errText = await patchOrderRes.text().catch(() => "");
+      return {
+        synced: false,
+        alreadyPurchased: false,
+        purchase: fallbackPurchase,
+        error: `Order update to paid failed (HTTP ${patchOrderRes.status}): ${errText.slice(0, 250)}`
+      };
+    }
+    const createPurchaseRes = await firestoreRestFetch(
+      `${baseDocUrl}/purchases?documentId=${encodeURIComponent(purchaseId)}`,
+      {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          fields: encodeFsValue(fallbackPurchase).mapValue.fields
+        })
+      }
+    );
+    if (createPurchaseRes.status === 409) {
+      const retryGet = await firestoreRestFetch(
+        `${baseDocUrl}/purchases/${encodeURIComponent(purchaseId)}`,
+        { method: "GET", headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (retryGet.ok) {
+        const existingDoc = decodeFsDoc(await retryGet.json());
+        if (existingDoc) {
+          return {
+            synced: true,
+            alreadyPurchased: true,
+            purchase: existingDoc
+          };
+        }
+      }
+    }
+    if (!createPurchaseRes.ok) {
+      const errText = await createPurchaseRes.text().catch(() => "");
+      return {
+        synced: false,
+        alreadyPurchased: false,
+        purchase: fallbackPurchase,
+        error: `Purchase creation failed (HTTP ${createPurchaseRes.status}): ${errText.slice(0, 250)}`
+      };
+    }
+    return {
+      synced: true,
+      alreadyPurchased: false,
+      purchase: fallbackPurchase
+    };
+  } catch (err) {
+    return {
+      synced: false,
+      alreadyPurchased: false,
+      purchase: fallbackPurchase,
+      error: err?.message || "Unexpected Firestore REST persistence error"
+    };
+  }
+}
+
 // src/server/api.ts
 dotenv.config();
-var processedPayments = /* @__PURE__ */ new Set();
+var webhookProcessedPayments = /* @__PURE__ */ new Set();
+var verifiedCheckoutPayments = /* @__PURE__ */ new Map();
+var razorpayOrderOwners = /* @__PURE__ */ new Map();
 var serverRecordedDownloads = /* @__PURE__ */ new Map();
 function createApiApp() {
   const app3 = express();
@@ -2001,10 +2635,11 @@ function createApiApp() {
   app3.use(express.urlencoded({ extended: true, limit: "2mb" }));
   const router = Router();
   router.use(globalApiLimiter);
-  const getRazorpayKeyId = () => process.env.RAZORPAY_KEY_ID || "rzp_live_TqPdwQmi6yOprh";
-  const getRazorpayKeySecret = () => process.env.RAZORPAY_KEY_SECRET || "eIJMyjZbJkBgLgWB59HYX7hn";
-  const getRazorpayWebhookSecret = () => process.env.RAZORPAY_WEBHOOK_SECRET || "";
-  const getAdminEmail = () => (process.env.ADMIN_EMAIL || "muktar9085mkr@gmail.com").toLowerCase();
+  const normalizeEnvValue = (val) => typeof val === "string" ? val.trim().replace(/^["']|["']$/g, "").trim() : "";
+  const getRazorpayKeyId = () => normalizeEnvValue(process.env.RAZORPAY_KEY_ID);
+  const getRazorpayKeySecret = () => normalizeEnvValue(process.env.RAZORPAY_KEY_SECRET);
+  const getRazorpayWebhookSecret = () => normalizeEnvValue(process.env.RAZORPAY_WEBHOOK_SECRET);
+  const getAdminEmail = () => (normalizeEnvValue(process.env.ADMIN_EMAIL) || "muktar9085mkr@gmail.com").toLowerCase();
   const isProduction = () => process.env.NODE_ENV === "production";
   router.get("/health", (_req, res) => {
     const keyId = getRazorpayKeyId();
@@ -2085,7 +2720,13 @@ function createApiApp() {
         const keyId = getRazorpayKeyId();
         const keySecret = getRazorpayKeySecret();
         if (!keyId || !keySecret) {
-          res.status(500).json({ error: "Razorpay payment gateway credentials are not configured on server" });
+          console.error("[RAZORPAY CREATE ORDER ERROR] Missing server credentials:", {
+            hasKeyId: Boolean(keyId),
+            hasKeySecret: Boolean(keySecret),
+            productId,
+            studentUid: req.user.uid
+          });
+          res.status(500).json({ error: "Razorpay payment gateway credentials (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are not configured on server" });
           return;
         }
         const authHeader = "Basic " + Buffer.from(`${keyId}:${keySecret}`).toString("base64");
@@ -2119,6 +2760,14 @@ function createApiApp() {
           return;
         }
         const rzpOrder = await rzpResponse.json();
+        if (rzpOrder?.id) {
+          razorpayOrderOwners.set(rzpOrder.id, {
+            studentUid: req.user.uid,
+            productId,
+            amountPaise: authoritativePricePaise,
+            receipt: orderReceipt
+          });
+        }
         res.json({
           success: true,
           orderId: rzpOrder.id,
@@ -2140,84 +2789,333 @@ function createApiApp() {
     verifyPaymentLimiter,
     requireAuth,
     async (req, res) => {
+      const authHeader = req.headers.authorization || "";
+      const callerAuthToken = authHeader.startsWith("Bearer ") ? authHeader.substring(7).trim() : "";
+      const rawRazorpayOrderId = req.body.razorpay_order_id ?? req.body.razorpayOrderId;
+      const rawRazorpayPaymentId = req.body.razorpay_payment_id ?? req.body.razorpayPaymentId;
+      const rawRazorpaySignature = req.body.razorpay_signature ?? req.body.razorpaySignature;
+      const rawOrderId = req.body.orderId ?? req.body.order_id;
+      const rawProductId = req.body.productId ?? req.body.product_id;
+      const rawStudentId = req.body.studentId ?? req.body.student_id;
+      const exactOrderStr = typeof rawRazorpayOrderId === "string" ? rawRazorpayOrderId : String(rawRazorpayOrderId ?? "");
+      const exactPaymentStr = typeof rawRazorpayPaymentId === "string" ? rawRazorpayPaymentId : String(rawRazorpayPaymentId ?? "");
+      const exactReceivedSig = typeof rawRazorpaySignature === "string" ? rawRazorpaySignature : String(rawRazorpaySignature ?? "");
+      const razorpayOrderId = sanitizeId(rawRazorpayOrderId);
+      const razorpayPaymentId = sanitizeId(rawRazorpayPaymentId);
+      const razorpaySignature = sanitizeText(rawRazorpaySignature, 128).toLowerCase();
+      const orderId = sanitizeId(rawOrderId);
+      const productId = sanitizeId(rawProductId);
+      const studentId = sanitizeId(rawStudentId);
+      const keyId = getRazorpayKeyId();
+      const keySecret = getRazorpayKeySecret();
+      const webhookSecret = getRazorpayWebhookSecret();
+      const keyMode = !keyId ? "missing" : keyId.startsWith("rzp_live_") ? "live" : keyId.startsWith("rzp_test_") ? "test" : "unknown";
+      const keyIdPrefix = keyId ? keyId.slice(0, 14) : "";
+      const payloadFormat = detectRazorpayPayloadFormat(req.body);
+      const rawInputString = buildRawSignatureInputString(
+        razorpayOrderId || exactOrderStr,
+        razorpayPaymentId || exactPaymentStr
+      );
+      const generatedSignature = computeRazorpayHmacSignature(rawInputString, keySecret);
+      const writeVerificationLog = (params) => logRazorpaySignatureVerificationAttempt({
+        uid: req.user.uid,
+        userEmail: req.user?.email || "",
+        attemptType: "checkout_verify",
+        status: params.status,
+        failureCode: params.failureCode,
+        failureReason: params.failureReason,
+        orderId: orderId || (typeof rawOrderId === "string" ? rawOrderId : ""),
+        productId: productId || (typeof rawProductId === "string" ? rawProductId : ""),
+        razorpayOrderId: razorpayOrderId || exactOrderStr,
+        razorpayPaymentId: razorpayPaymentId || exactPaymentStr,
+        rawInputString,
+        generatedSignature,
+        receivedSignature: exactReceivedSig,
+        signaturesMatch: params.signaturesMatch,
+        matchedWebhookSecretInstead: Boolean(params.matchedWebhookSecretInstead),
+        keyIdPrefix,
+        keyMode,
+        keySecretLength: keySecret.length,
+        payloadFormat,
+        alreadyProcessed: Boolean(params.alreadyProcessed),
+        authToken: callerAuthToken
+      });
       try {
-        const rawRazorpayOrderId = req.body.razorpayOrderId;
-        const rawRazorpayPaymentId = req.body.razorpayPaymentId;
-        const rawRazorpaySignature = req.body.razorpaySignature;
-        const rawOrderId = req.body.orderId;
-        const rawProductId = req.body.productId;
-        const rawStudentId = req.body.studentId;
-        const razorpayOrderId = sanitizeId(rawRazorpayOrderId);
-        const razorpayPaymentId = sanitizeId(rawRazorpayPaymentId);
-        const razorpaySignature = sanitizeText(rawRazorpaySignature, 128);
-        const orderId = sanitizeId(rawOrderId);
-        const productId = sanitizeId(rawProductId);
-        const studentId = sanitizeId(rawStudentId);
         if (!razorpayOrderId || !razorpayPaymentId) {
-          res.status(400).json({ error: "Missing or malformed payment identifiers" });
+          console.error("[RAZORPAY VERIFY FAILED] Missing or invalid order/payment IDs:", {
+            hasOrderId: Boolean(rawRazorpayOrderId),
+            hasPaymentId: Boolean(rawRazorpayPaymentId),
+            hasSignature: Boolean(rawRazorpaySignature),
+            studentUid: req.user.uid
+          });
+          await writeVerificationLog({
+            status: "failed",
+            failureCode: "MISSING_PAYMENT_FIELDS",
+            failureReason: "Missing or malformed Razorpay order_id / payment_id in verification payload.",
+            signaturesMatch: false
+          });
+          res.status(400).json({
+            success: false,
+            verified: false,
+            code: "MISSING_PAYMENT_FIELDS",
+            error: "Missing or malformed Razorpay order_id / payment_id."
+          });
+          return;
+        }
+        if (!/^[a-f0-9]{64}$/.test(razorpaySignature)) {
+          console.error("[RAZORPAY VERIFY FAILED] Missing or malformed razorpay_signature:", {
+            orderId,
+            razorpayOrderId,
+            razorpayPaymentId,
+            studentUid: req.user.uid,
+            receivedSignatureLength: razorpaySignature.length
+          });
+          await writeVerificationLog({
+            status: "failed",
+            failureCode: "INVALID_SIGNATURE_FORMAT",
+            failureReason: `Received signature length=${exactReceivedSig.length} failed 64-char hex validation.`,
+            signaturesMatch: false
+          });
+          res.status(400).json({
+            success: false,
+            verified: false,
+            code: "INVALID_SIGNATURE_FORMAT",
+            error: "Payment signature verification failed. Invalid signature format returned from checkout."
+          });
           return;
         }
         if (studentId && studentId !== req.user.uid && req.user.email !== getAdminEmail()) {
-          res.status(403).json({ error: "Unauthorized: Cannot verify payment for another user account" });
+          console.warn("[RAZORPAY VERIFY BLOCKED] Cross-account verification attempt:", {
+            requesterUid: req.user.uid,
+            targetStudentId: studentId,
+            razorpayOrderId,
+            razorpayPaymentId
+          });
+          await writeVerificationLog({
+            status: "failed",
+            failureCode: "FORBIDDEN",
+            failureReason: `Cross-account verification blocked (targetStudentId=${studentId}).`,
+            signaturesMatch: false
+          });
+          res.status(403).json({
+            success: false,
+            verified: false,
+            code: "FORBIDDEN",
+            error: "Unauthorized: Cannot verify payment for another user account"
+          });
           return;
         }
-        if (processedPayments.has(razorpayPaymentId)) {
+        const trackedOrder = razorpayOrderOwners.get(razorpayOrderId);
+        if (trackedOrder && trackedOrder.studentUid !== req.user.uid && req.user.email !== getAdminEmail()) {
+          console.warn("[RAZORPAY VERIFY BLOCKED] Order ownership mismatch:", {
+            requesterUid: req.user.uid,
+            orderOwnerUid: trackedOrder.studentUid,
+            razorpayOrderId
+          });
+          await writeVerificationLog({
+            status: "failed",
+            failureCode: "ORDER_OWNERSHIP_MISMATCH",
+            failureReason: `Order belongs to another student account (orderOwnerUid=${trackedOrder.studentUid}).`,
+            signaturesMatch: false
+          });
+          res.status(403).json({
+            success: false,
+            verified: false,
+            code: "ORDER_OWNERSHIP_MISMATCH",
+            error: "Unauthorized: Payment order does not belong to the signed-in student account."
+          });
+          return;
+        }
+        if (!keySecret) {
+          console.error("[RAZORPAY VERIFY FAILED] RAZORPAY_KEY_SECRET is not configured on backend server:", {
+            hasKeyId: Boolean(keyId),
+            razorpayOrderId,
+            razorpayPaymentId
+          });
+          await writeVerificationLog({
+            status: "failed",
+            failureCode: "SERVER_SECRET_MISSING",
+            failureReason: "RAZORPAY_KEY_SECRET is missing or empty on backend server.",
+            signaturesMatch: false
+          });
+          res.status(500).json({
+            success: false,
+            verified: false,
+            code: "SERVER_SECRET_MISSING",
+            error: "Server payment secret is not configured. Please contact administrator."
+          });
+          return;
+        }
+        const expectedBuf = Buffer.from(generatedSignature, "utf8");
+        const receivedBuf = Buffer.from(razorpaySignature, "utf8");
+        const isSignatureValid = expectedBuf.length === receivedBuf.length && crypto2.timingSafeEqual(expectedBuf, receivedBuf);
+        if (!isSignatureValid) {
+          let matchedWebhookSecretInstead = false;
+          if (webhookSecret) {
+            const webhookCheckSig = computeRazorpayHmacSignature(rawInputString, webhookSecret);
+            matchedWebhookSecretInstead = webhookCheckSig === razorpaySignature;
+          }
+          const sanitizationMismatch = exactOrderStr !== razorpayOrderId || exactPaymentStr !== razorpayPaymentId ? ` Raw vs sanitized ID difference detected (rawOrder="${exactOrderStr}", rawPay="${exactPaymentStr}").` : "";
+          const failureReason = (matchedWebhookSecretInstead ? "Signature matched RAZORPAY_WEBHOOK_SECRET instead of RAZORPAY_KEY_SECRET \u2014 swap/configure API Key Secret properly." : "HMAC SHA256 mismatch \u2014 verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET belong to the same Razorpay key pair and mode (Live/Test).") + sanitizationMismatch;
+          console.error("[RAZORPAY VERIFY FAILED] HMAC SHA256 Signature Mismatch:", {
+            reason: failureReason,
+            orderId,
+            razorpayOrderId,
+            razorpayPaymentId,
+            studentUid: req.user.uid,
+            keyIdPrefix: keyIdPrefix || "MISSING",
+            keyMode,
+            secretMatchesWebhookSecret: Boolean(webhookSecret && keySecret === webhookSecret),
+            matchedWebhookSecretInstead,
+            receivedSigPrefix: razorpaySignature.slice(0, 8),
+            expectedSigPrefix: generatedSignature.slice(0, 8)
+          });
+          await writeVerificationLog({
+            status: "failed",
+            failureCode: "SIGNATURE_MISMATCH",
+            failureReason,
+            signaturesMatch: false,
+            matchedWebhookSecretInstead
+          });
+          res.status(400).json({
+            success: false,
+            verified: false,
+            code: "SIGNATURE_MISMATCH",
+            error: "Payment signature verification failed."
+          });
+          return;
+        }
+        const effectiveStudentId = studentId || req.user.uid;
+        const effectiveProductId = productId || trackedOrder?.productId || "prod";
+        const purchaseId = `pur_${effectiveStudentId}_${effectiveProductId}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+        const existingVerified = verifiedCheckoutPayments.get(razorpayPaymentId);
+        if (existingVerified) {
+          if (existingVerified.studentUid !== effectiveStudentId || existingVerified.razorpayOrderId !== razorpayOrderId) {
+            console.warn("[RAZORPAY VERIFY BLOCKED] Duplicate payment replay attempt:", {
+              razorpayPaymentId,
+              existingOrder: existingVerified.razorpayOrderId,
+              attemptedOrder: razorpayOrderId,
+              attemptedUid: effectiveStudentId
+            });
+            await writeVerificationLog({
+              status: "failed",
+              failureCode: "DUPLICATE_PAYMENT_REPLAY",
+              failureReason: `Payment already verified for order=${existingVerified.razorpayOrderId}, uid=${existingVerified.studentUid}.`,
+              signaturesMatch: true
+            });
+            res.status(409).json({
+              success: false,
+              verified: false,
+              code: "DUPLICATE_PAYMENT_REPLAY",
+              error: "This payment ID has already been verified for another order."
+            });
+            return;
+          }
+          await writeVerificationLog({
+            status: "verified",
+            failureCode: "NONE",
+            failureReason: "Idempotent verification retry succeeded.",
+            signaturesMatch: true,
+            alreadyProcessed: true
+          });
           res.json({
             success: true,
+            verified: true,
             alreadyProcessed: true,
+            orderId: existingVerified.orderId || orderId,
+            razorpayOrderId,
+            razorpayPaymentId,
+            purchaseId: existingVerified.purchaseId,
+            verifiedAt: existingVerified.verifiedAt,
             message: "Payment has already been verified and processed."
           });
           return;
         }
-        let isValid = false;
-        const keySecret = getRazorpayKeySecret();
-        const keyId = getRazorpayKeyId();
-        if (razorpaySignature && keySecret) {
-          const generatedSignature = crypto.createHmac("sha256", keySecret).update(`${razorpayOrderId}|${razorpayPaymentId}`).digest("hex");
-          const expectedBuf = Buffer.from(generatedSignature, "utf8");
-          const receivedBuf = Buffer.from(razorpaySignature, "utf8");
-          if (expectedBuf.length === receivedBuf.length && crypto.timingSafeEqual(expectedBuf, receivedBuf)) {
-            isValid = true;
-          }
-        }
-        if (!isValid && razorpayPaymentId.startsWith("pay_") && keyId && keySecret) {
-          try {
-            const authHeader = "Basic " + Buffer.from(`${keyId}:${keySecret}`).toString("base64");
-            const pRes = await fetch(`https://api.razorpay.com/v1/payments/${razorpayPaymentId}`, {
-              headers: { "Authorization": authHeader }
-            });
-            if (pRes.ok) {
-              const pData = await pRes.json();
-              if (pData.status === "captured") {
-                isValid = true;
-              }
-            }
-          } catch (captureErr) {
-            console.warn("Direct Razorpay capture check error:", captureErr);
-          }
-        }
-        if (!isValid) {
-          res.status(400).json({
-            success: false,
-            error: "Invalid payment signature. Payment verification failed."
-          });
-          return;
-        }
-        processedPayments.add(razorpayPaymentId);
         const verifiedAt = (/* @__PURE__ */ new Date()).toISOString();
-        const effectiveStudentId = studentId || req.user.uid;
-        const purchaseId = `pur_${effectiveStudentId}_${productId || "prod"}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+        const effectiveOrderId = orderId || trackedOrder?.receipt || razorpayOrderId;
+        let productTitle = "Educational Notes";
+        let coverImagePath = "";
+        let driveFileLink = "";
+        let pdfStoragePath = "";
+        let pdfList = [];
+        let authoritativeAmountPaise = trackedOrder?.amountPaise || 100;
+        try {
+          if (effectiveProductId && effectiveProductId !== "prod") {
+            const prodSnap = await getDoc5(doc7(db, "products", effectiveProductId));
+            if (prodSnap.exists()) {
+              const p = prodSnap.data();
+              productTitle = p.title || productTitle;
+              coverImagePath = p.coverImagePath || "";
+              driveFileLink = p.driveFileLink || "";
+              pdfStoragePath = p.pdfStoragePath || "";
+              if (Array.isArray(p.pdfList)) pdfList = p.pdfList;
+              if (Number(p.sellingPricePaise) > 0) authoritativeAmountPaise = Number(p.sellingPricePaise);
+            }
+          }
+        } catch {
+        }
+        const persistenceResult = await persistVerifiedOrderAndPurchase({
+          authToken: callerAuthToken,
+          orderId: effectiveOrderId,
+          uid: effectiveStudentId,
+          userEmail: req.user?.email || "",
+          studentName: req.user?.displayName || "MKR Student",
+          productId: effectiveProductId,
+          productTitle,
+          coverImagePath,
+          driveFileLink,
+          pdfStoragePath,
+          pdfList,
+          amountPaise: authoritativeAmountPaise,
+          razorpayOrderId,
+          razorpayPaymentId,
+          razorpaySignature,
+          verifiedAt
+        });
+        verifiedCheckoutPayments.set(razorpayPaymentId, {
+          orderId: effectiveOrderId,
+          razorpayOrderId,
+          studentUid: effectiveStudentId,
+          purchaseId,
+          verifiedAt
+        });
+        await writeVerificationLog({
+          status: "verified",
+          failureCode: "NONE",
+          failureReason: persistenceResult.synced ? "HMAC SHA256 signature matched and verified purchase persisted to Firestore." : `HMAC SHA256 signature matched. Client fulfillment fallback armed (${persistenceResult.error || "pending sync"}).`,
+          signaturesMatch: true
+        });
+        console.log(
+          `\u2705 [RAZORPAY VERIFY SUCCESS] Order=${effectiveOrderId} Payment=${razorpayPaymentId} Student=${effectiveStudentId} FirestoreSynced=${persistenceResult.synced}`
+        );
         res.json({
           success: true,
           verified: true,
-          orderId,
+          orderId: effectiveOrderId,
+          razorpayOrderId,
+          razorpayPaymentId,
+          razorpaySignature,
           purchaseId,
+          purchase: persistenceResult.purchase,
+          firestoreSynced: persistenceResult.synced,
+          alreadyPurchased: persistenceResult.alreadyPurchased,
           verifiedAt,
           message: "Payment successfully verified by server"
         });
       } catch (error) {
-        console.error("Error verifying payment:", error);
-        res.status(500).json({ error: isProduction() ? "Server error verifying payment" : error?.message });
+        console.error("[RAZORPAY VERIFY ERROR] Unexpected exception:", error);
+        await writeVerificationLog({
+          status: "failed",
+          failureCode: "UNEXPECTED_ERROR",
+          failureReason: error?.message || "Unexpected exception during signature verification",
+          signaturesMatch: false
+        }).catch(() => {
+        });
+        res.status(500).json({
+          success: false,
+          verified: false,
+          error: isProduction() ? "Server error verifying payment" : error?.message
+        });
       }
     }
   );
@@ -2457,7 +3355,7 @@ function createApiApp() {
           }
         }
         const snapshotJson = JSON.stringify(backupData);
-        const checksum = crypto.createHash("sha256").update(snapshotJson).digest("hex");
+        const checksum = crypto2.createHash("sha256").update(snapshotJson).digest("hex");
         res.setHeader("Content-Type", "application/json");
         res.setHeader("Content-Disposition", `attachment; filename="mkr_academy_backup_${(/* @__PURE__ */ new Date()).toISOString().split("T")[0]}.json"`);
         res.json({
@@ -2492,22 +3390,78 @@ function createApiApp() {
       }
     }
   );
+  router.get(
+    "/admin/razorpay-verification-logs",
+    requireAdmin,
+    async (req, res) => {
+      try {
+        const authHeader = req.headers.authorization || "";
+        const adminAuthToken = authHeader.startsWith("Bearer ") ? authHeader.substring(7).trim() : "";
+        const limitParam = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+        const result = await fetchRazorpaySignatureVerificationLogs({
+          authToken: adminAuthToken,
+          limit: limitParam
+        });
+        res.json({
+          success: true,
+          count: result.logs.length,
+          source: result.source,
+          logs: result.logs
+        });
+      } catch (err) {
+        console.error("Error fetching Razorpay verification logs:", err);
+        res.status(500).json({ error: "Failed to retrieve Razorpay verification logs" });
+      }
+    }
+  );
   router.post("/payment/webhook", (req, res) => {
     try {
-      const webhookSignature = req.headers["x-razorpay-signature"];
+      const webhookSignature = req.headers["x-razorpay-signature"] || "";
       const webhookSecret = getRazorpayWebhookSecret();
+      const paymentEntity = req.body?.payload?.payment?.entity;
+      const webhookPaymentId = paymentEntity?.id || "";
+      const webhookOrderId = paymentEntity?.order_id || "";
       if (webhookSecret) {
+        const rawPayloadBuf = req.rawBody || Buffer.from(JSON.stringify(req.body));
+        const rawPayloadSnippet = Buffer.isBuffer(rawPayloadBuf) ? rawPayloadBuf.toString("utf8").slice(0, 300) : String(rawPayloadBuf || "").slice(0, 300);
         if (!webhookSignature) {
           console.warn("\u26A0\uFE0F Webhook rejected: Missing x-razorpay-signature header");
+          void logRazorpaySignatureVerificationAttempt({
+            uid: "razorpay_webhook",
+            attemptType: "webhook_verify",
+            status: "failed",
+            failureCode: "MISSING_WEBHOOK_SIGNATURE",
+            failureReason: "Missing x-razorpay-signature header on webhook request.",
+            razorpayOrderId: webhookOrderId,
+            razorpayPaymentId: webhookPaymentId,
+            rawInputString: rawPayloadSnippet,
+            generatedSignature: "",
+            receivedSignature: "",
+            signaturesMatch: false,
+            keySecretLength: webhookSecret.length
+          });
           res.status(400).json({ error: "Missing x-razorpay-signature header" });
           return;
         }
-        const rawPayload = req.rawBody || Buffer.from(JSON.stringify(req.body));
-        const expectedSignature = crypto.createHmac("sha256", webhookSecret).update(rawPayload).digest("hex");
+        const expectedSignature = crypto2.createHmac("sha256", webhookSecret).update(rawPayloadBuf).digest("hex");
         const expectedBuf = Buffer.from(expectedSignature, "utf8");
         const receivedBuf = Buffer.from(webhookSignature, "utf8");
-        if (expectedBuf.length !== receivedBuf.length || !crypto.timingSafeEqual(expectedBuf, receivedBuf)) {
+        if (expectedBuf.length !== receivedBuf.length || !crypto2.timingSafeEqual(expectedBuf, receivedBuf)) {
           console.warn("\u26A0\uFE0F Webhook rejected: Signature mismatch from Razorpay");
+          void logRazorpaySignatureVerificationAttempt({
+            uid: "razorpay_webhook",
+            attemptType: "webhook_verify",
+            status: "failed",
+            failureCode: "WEBHOOK_SIGNATURE_MISMATCH",
+            failureReason: "x-razorpay-signature did not match HMAC-SHA256 of raw webhook body using RAZORPAY_WEBHOOK_SECRET.",
+            razorpayOrderId: webhookOrderId,
+            razorpayPaymentId: webhookPaymentId,
+            rawInputString: rawPayloadSnippet,
+            generatedSignature: expectedSignature,
+            receivedSignature: webhookSignature,
+            signaturesMatch: false,
+            keySecretLength: webhookSecret.length
+          });
           res.status(400).json({ error: "Invalid webhook signature" });
           return;
         }
@@ -2515,18 +3469,17 @@ function createApiApp() {
       const event = req.body?.event;
       console.log(`\u{1F4E1} Razorpay Webhook Event: ${event}`);
       if (event === "payment.captured" || event === "order.paid") {
-        const paymentEntity = req.body?.payload?.payment?.entity;
-        const paymentId = paymentEntity?.id;
+        const paymentId = webhookPaymentId;
         if (paymentId) {
-          if (processedPayments.has(paymentId)) {
+          if (webhookProcessedPayments.has(paymentId)) {
             res.json({ status: "ok", alreadyProcessed: true });
             return;
           }
-          processedPayments.add(paymentId);
+          webhookProcessedPayments.add(paymentId);
           console.log(`\u2705 Webhook verified payment captured: ${paymentId}`);
         }
       } else if (event === "payment.failed") {
-        const paymentId = req.body?.payload?.payment?.entity?.id;
+        const paymentId = webhookPaymentId;
         console.warn(`\u274C Webhook payment failed notification: ${paymentId}`);
       }
       res.json({ status: "ok", received: true });
@@ -2905,7 +3858,17 @@ var __filename = fileURLToPath2(import.meta.url);
 var __dirname2 = path2.dirname(__filename);
 var app2 = createApiApp();
 var PORT = parseInt(process.env.PORT || "3000", 10);
-app2.use(express2.static(path2.join(__dirname2, "public"), { dotfiles: "allow" }));
+var applyStaticCacheHeaders = (res, filePath) => {
+  const base = path2.basename(filePath).toLowerCase();
+  if (base === "sw.js" || base === "index.html" || base === "manifest.json") {
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
+  } else if (filePath.includes(`${path2.sep}assets${path2.sep}`)) {
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  }
+};
+app2.use(express2.static(path2.join(__dirname2, "public"), { dotfiles: "allow", setHeaders: applyStaticCacheHeaders }));
 function extractQueryProductId(req) {
   const raw = req.query.product || req.query.id;
   return typeof raw === "string" ? raw : "";
@@ -2932,8 +3895,9 @@ async function startServer() {
         next();
       }
     });
-    app2.use(express2.static(path2.join(__dirname2, "dist")));
+    app2.use(express2.static(path2.join(__dirname2, "dist"), { setHeaders: applyStaticCacheHeaders }));
     app2.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
       res.sendFile(distHtmlPath);
     });
   } else {

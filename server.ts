@@ -14,8 +14,19 @@ const __dirname = path.dirname(__filename);
 const app = createApiApp();
 const PORT = parseInt(process.env.PORT || '3000', 10);
 
+const applyStaticCacheHeaders = (res: Response, filePath: string) => {
+  const base = path.basename(filePath).toLowerCase();
+  if (base === 'sw.js' || base === 'index.html' || base === 'manifest.json') {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  }
+};
+
 // Serve public assets (icons, manifest, .well-known/assetlinks.json)
-app.use(express.static(path.join(__dirname, 'public'), { dotfiles: 'allow' }));
+app.use(express.static(path.join(__dirname, 'public'), { dotfiles: 'allow', setHeaders: applyStaticCacheHeaders }));
 
 function extractQueryProductId(req: Request): string {
   const raw = req.query.product || req.query.id;
@@ -50,8 +61,9 @@ async function startServer() {
       }
     });
 
-    app.use(express.static(path.join(__dirname, 'dist')));
+    app.use(express.static(path.join(__dirname, 'dist'), { setHeaders: applyStaticCacheHeaders }));
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(distHtmlPath);
     });
   } else {

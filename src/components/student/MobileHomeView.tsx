@@ -18,8 +18,9 @@ import {
 } from 'lucide-react';
 import { Product, AppPublicSettings, Purchase } from '../../types';
 import { useAuth } from '../../context/AuthContext';
-import { computeEffectiveDaysLeft, formatWhatsAppDigits } from '../../services/settingsService';
+import { computeEffectiveDaysLeft, formatWhatsAppDigits, getEffectiveExamTitle } from '../../services/settingsService';
 import { MobileMediaCarousel } from './MobileMediaCarousel';
+import { ErrorBoundary } from '../common/ErrorBoundary';
 
 interface MobileHomeViewProps {
   products: Product[];
@@ -62,36 +63,67 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
   const { user } = useAuth();
   const [lastReading, setLastReading] = useState<LastReadingItem | null>(null);
 
-  // 1. Compute Days Left from Admin Settings (supports manual editable days or auto date countdown)
+  // 1. Compute Days Left & Exam Title from Admin Settings
   const daysLeft = computeEffectiveDaysLeft(settings?.countdown);
   const daysLeftLabel = settings?.countdown?.label?.trim() || 'Days Left';
+  const examTitle = getEffectiveExamTitle(settings);
 
-  // 2. Load "Continue Reading" state from localStorage or recent purchases
+  // 2. Load "Continue Reading" state from localStorage or recent purchases (validated against corrupted storage)
   useEffect(() => {
     try {
       const stored = localStorage.getItem('mkr_last_reading');
       if (stored) {
-        setLastReading(JSON.parse(stored));
-      } else if (purchases.length > 0) {
+        const parsed = JSON.parse(stored);
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          typeof parsed.id === 'string' &&
+          parsed.id.trim().length > 0 &&
+          typeof parsed.title === 'string' &&
+          parsed.title.trim().length > 0
+        ) {
+          setLastReading({
+            id: parsed.id,
+            title: parsed.title,
+            subject: typeof parsed.subject === 'string' && parsed.subject ? parsed.subject : 'Study Note',
+            coverImagePath: typeof parsed.coverImagePath === 'string' ? parsed.coverImagePath : undefined,
+            classLevel: typeof parsed.classLevel === 'string' ? parsed.classLevel : undefined,
+            timestamp: typeof parsed.timestamp === 'number' ? parsed.timestamp : undefined
+          });
+          return;
+        } else {
+          localStorage.removeItem('mkr_last_reading');
+        }
+      }
+
+      if (purchases.length > 0) {
         const mostRecent = purchases[0];
-        setLastReading({
-          id: mostRecent.productId,
-          title: mostRecent.productTitle,
-          subject: 'Purchased Notes',
-          coverImagePath: mostRecent.coverImagePath
-        });
+        if (mostRecent?.productId && mostRecent?.productTitle) {
+          setLastReading({
+            id: mostRecent.productId,
+            title: mostRecent.productTitle,
+            subject: 'Purchased Notes',
+            coverImagePath: mostRecent.coverImagePath
+          });
+        }
       } else if (products.length > 0) {
         const topFeatured = products.find((p) => p.featured) || products[0];
-        setLastReading({
-          id: topFeatured.id,
-          title: topFeatured.title,
-          subject: topFeatured.subject,
-          coverImagePath: topFeatured.coverImagePath,
-          classLevel: topFeatured.classLevel
-        });
+        if (topFeatured?.id && topFeatured?.title) {
+          setLastReading({
+            id: topFeatured.id,
+            title: topFeatured.title,
+            subject: topFeatured.subject || 'Study Notes',
+            coverImagePath: topFeatured.coverImagePath,
+            classLevel: topFeatured.classLevel
+          });
+        }
       }
     } catch {
-      // Ignore storage errors
+      try {
+        localStorage.removeItem('mkr_last_reading');
+      } catch {
+        // Ignore storage errors
+      }
     }
   }, [purchases, products]);
 
@@ -276,7 +308,9 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
       <div className="lg:grid lg:grid-cols-12 lg:gap-6 lg:items-start space-y-5 lg:space-y-0">
         {/* Homepage Media Carousel (YouTube + Google Drive Dynamic Slider) */}
         <div className="lg:col-span-7">
-          <MobileMediaCarousel onNavigate={onNavigate} />
+          <ErrorBoundary scope="section" name="Featured Media">
+            <MobileMediaCarousel onNavigate={onNavigate} settings={settings} />
+          </ErrorBoundary>
         </div>
 
         {/* Right Hero Column on Desktop: 4 Real-Time Statistics Cards + Continue Reading */}
@@ -286,8 +320,8 @@ export const MobileHomeView: React.FC<MobileHomeViewProps> = ({
               {/* 1. Days Left */}
               <button
                 type="button"
-                onClick={() => onNavigate('browse', { classLevel: 'HSLC 2027' })}
-                aria-label={`${daysLeft} ${daysLeftLabel} — View HSLC 2027 Study Notes`}
+                onClick={() => onNavigate('browse', { classLevel: examTitle })}
+                aria-label={`${daysLeft} ${daysLeftLabel} — View ${examTitle} Study Notes`}
                 className="group w-full bg-white rounded-2xl p-2.5 md:p-4 border border-stone-200/90 shadow-xs hover:shadow-md hover:border-red-300 hover:-translate-y-0.5 active:scale-[0.97] transition-all duration-200 text-center flex flex-col items-center justify-center min-h-[72px] md:min-h-[96px] cursor-pointer focus:outline-none focus:ring-2 focus:ring-red-600/20"
               >
                 <div className="w-6 h-6 md:w-9 md:h-9 rounded-lg md:rounded-xl bg-red-50 text-red-700 group-hover:scale-105 transition-transform flex items-center justify-center mb-1 md:mb-1.5">

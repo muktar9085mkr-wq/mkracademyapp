@@ -10,8 +10,9 @@ import {
   Check,
   ChevronDown
 } from 'lucide-react';
-import { Product, SubjectType, ClassLevel, MediumType, ProductCategory } from '../../types';
+import { Product, AppPublicSettings } from '../../types';
 import { isFreeNote } from '../../services/productService';
+import { getEffectiveExamTitle } from '../../services/settingsService';
 import { ProductCard } from './ProductCard';
 
 interface BrowseNotesViewProps {
@@ -20,6 +21,7 @@ interface BrowseNotesViewProps {
   onViewDetails: (product: Product) => void;
   onBuyNow: (product: Product) => void;
   onDownloadNotes: (product: Product) => void;
+  settings?: AppPublicSettings | null;
   initialFilters?: {
     subject?: string;
     classLevel?: string;
@@ -36,8 +38,10 @@ export const BrowseNotesView: React.FC<BrowseNotesViewProps> = ({
   onViewDetails,
   onBuyNow,
   onDownloadNotes,
+  settings,
   initialFilters
 }) => {
+  const examTitle = getEffectiveExamTitle(settings);
   const [search, setSearch] = useState(initialFilters?.search || '');
   const [selectedSubject, setSelectedSubject] = useState<string>(initialFilters?.subject || 'All');
   const [selectedClass, setSelectedClass] = useState<string>(initialFilters?.classLevel || 'All');
@@ -73,7 +77,7 @@ export const BrowseNotesView: React.FC<BrowseNotesViewProps> = ({
   }, [products]);
 
   const subjects = ['All', 'General Science', 'Mathematics', 'Social Science', 'English', 'Assamese', 'Other Subjects'];
-  const classes = ['All', 'HSLC 2027', 'Class 10', 'Class 9'];
+  const classes = ['All', examTitle, ...(examTitle !== 'HSLC 2027' ? ['HSLC 2027'] : []), 'Class 10', 'Class 9'];
   const mediums = ['All', 'Assamese Medium', 'English Medium', 'Both Mediums'];
   const categories = ['All', 'Premium', 'Normal', 'Budget Friendly'];
   const tags = [
@@ -121,9 +125,17 @@ export const BrowseNotesView: React.FC<BrowseNotesViewProps> = ({
           }
         }
 
-        // Class filter
-        if (selectedClass !== 'All' && p.classLevel !== selectedClass) {
-          return false;
+        // Class filter (also matches existing HSLC/Class 10 board notes when target year changes)
+        if (selectedClass !== 'All') {
+          if (selectedClass === examTitle && examTitle !== 'HSLC 2027') {
+            const matchesBoard =
+              p.classLevel === selectedClass ||
+              p.classLevel === 'HSLC 2027' ||
+              p.classLevel === 'Class 10';
+            if (!matchesBoard) return false;
+          } else if (p.classLevel !== selectedClass) {
+            return false;
+          }
         }
 
         // Medium filter
@@ -156,7 +168,7 @@ export const BrowseNotesView: React.FC<BrowseNotesViewProps> = ({
         // latest
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [products, search, selectedSubject, selectedClass, selectedMedium, selectedCategory, selectedTag, sortBy]);
+  }, [paidNotesOnly, search, selectedSubject, selectedClass, selectedMedium, selectedCategory, selectedTag, sortBy, examTitle]);
 
   const clearAllFilters = () => {
     setSearch('');
@@ -190,7 +202,7 @@ export const BrowseNotesView: React.FC<BrowseNotesViewProps> = ({
             Browse All Study Notes
           </h1>
           <p className="text-stone-500 text-xs sm:text-sm mt-1">
-            Showing {filteredProducts.length} verified notes for HSLC 2027, Class 10 & Class 9.
+            Showing {filteredProducts.length} verified notes for {examTitle}, Class 10 & Class 9.
           </p>
         </div>
 

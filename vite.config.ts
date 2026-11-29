@@ -1,14 +1,32 @@
+import fs from 'fs';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+
+function mkrSwVersionPlugin(): Plugin {
+  return {
+    name: 'mkr-sw-version-stamp',
+    writeBundle(options) {
+      const outDir = options.dir ? path.resolve(options.dir) : path.resolve(import.meta.dirname, 'dist');
+      const swPath = path.join(outDir, 'sw.js');
+      if (fs.existsSync(swPath)) {
+        const version = `build-${Date.now()}`;
+        const raw = fs.readFileSync(swPath, 'utf-8');
+        if (raw.includes('__MKR_SW_VERSION__')) {
+          fs.writeFileSync(swPath, raw.replace(/__MKR_SW_VERSION__/g, version), 'utf-8');
+        }
+      }
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     root: import.meta.dirname,
     base: '/',
     publicDir: 'public',
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), mkrSwVersionPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

@@ -1,22 +1,126 @@
 import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
-import { AppPublicSettings, CountdownSettings } from '../types';
+import { AppPublicSettings, CountdownSettings, ThemeAccentPreset } from '../types';
 import { logAdminActivity } from './auditService';
 
 const SETTINGS_COLLECTION = 'appSettings';
 const PUBLIC_DOC = 'public';
 
+export const DEFAULT_EXAM_YEAR = '2027';
+export const DEFAULT_EXAM_BOARD = 'HSLC';
+export const DEFAULT_THEME_PRESET: ThemeAccentPreset = 'crimson';
 export const DEFAULT_COUNTDOWN_TARGET_DATE = '2027-02-15';
+export const DEFAULT_APP_LOGO_PATH = '/icon-192.png';
+
+/**
+ * Resolves a logo image URL (supporting relative paths, HTTPS URLs, data URIs,
+ * and Google Drive file links) cleanly for header/footer <img> rendering.
+ */
+export function resolveLogoImageUrl(rawUrl?: string | null): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return DEFAULT_APP_LOGO_PATH;
+
+  if (trimmed.startsWith('data:image/') || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+
+  // Convert Google Drive share links into direct high-res thumbnail URLs
+  if (trimmed.includes('drive.google.com')) {
+    const fileMatch =
+      trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]+)/) ||
+      trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (fileMatch?.[1]) {
+      return `https://drive.google.com/thumbnail?id=${fileMatch[1]}&sz=w512`;
+    }
+  }
+
+  return trimmed;
+}
+
+export const THEME_PRESETS: Record<
+  ThemeAccentPreset,
+  { id: ThemeAccentPreset; label: string; description: string; swatchHex: string; badgeBgClass: string }
+> = {
+  crimson: {
+    id: 'crimson',
+    label: 'Classic Crimson',
+    description: 'Signature MKR red accent with crisp white header',
+    swatchHex: '#b91c1c',
+    badgeBgClass: 'bg-[#b91c1c]'
+  },
+  royal: {
+    id: 'royal',
+    label: 'Royal Blue',
+    description: 'Focused academic blue palette for board batches',
+    swatchHex: '#1d4ed8',
+    badgeBgClass: 'bg-[#1d4ed8]'
+  },
+  emerald: {
+    id: 'emerald',
+    label: 'Emerald Green',
+    description: 'Fresh evergreen scholarship accent theme',
+    swatchHex: '#047857',
+    badgeBgClass: 'bg-[#047857]'
+  },
+  indigo: {
+    id: 'indigo',
+    label: 'Deep Indigo',
+    description: 'Modern indigo board exam edition',
+    swatchHex: '#4338ca',
+    badgeBgClass: 'bg-[#4338ca]'
+  }
+};
+
+export function getEffectiveExamYear(settings?: AppPublicSettings | null): string {
+  const raw = String(settings?.examYear || '').trim();
+  if (/^20\d{2}$/.test(raw)) {
+    return raw;
+  }
+  return DEFAULT_EXAM_YEAR;
+}
+
+export function getEffectiveExamBoardLabel(settings?: AppPublicSettings | null): string {
+  const raw = String(settings?.examBoardLabel || '').trim();
+  return raw || DEFAULT_EXAM_BOARD;
+}
+
+export function getEffectiveExamTitle(settings?: AppPublicSettings | null): string {
+  return `${getEffectiveExamBoardLabel(settings)} ${getEffectiveExamYear(settings)}`;
+}
+
+export function getEffectiveThemePreset(settings?: AppPublicSettings | null): ThemeAccentPreset {
+  const raw = settings?.themePreset;
+  if (raw && raw in THEME_PRESETS) {
+    return raw;
+  }
+  return DEFAULT_THEME_PRESET;
+}
+
+export function getEffectiveAnnouncement(settings?: AppPublicSettings | null): string {
+  const year = getEffectiveExamYear(settings);
+  const board = getEffectiveExamBoardLabel(settings);
+  const raw = settings?.announcement?.trim();
+  if (!raw) {
+    return `Special Launch: Get up to 50% discount on all ${board} ${year} Assamese & English medium note sets!`;
+  }
+  if (year !== DEFAULT_EXAM_YEAR) {
+    return raw.replace(/HSLC[\s-]*2027/gi, `${board} ${year}`).replace(/\b2027\b/g, year);
+  }
+  return raw;
+}
 
 export const DEFAULT_SETTINGS: AppPublicSettings = {
   logo: {
-    imageUrl: '',
+    imageUrl: DEFAULT_APP_LOGO_PATH,
     text: 'MKR',
     highlightText: 'ACADEMY',
     subtitle: 'Quality Notes • Better Results',
     iconPreset: 'graduation',
     showImageOnly: false
   },
+  examYear: DEFAULT_EXAM_YEAR,
+  examBoardLabel: DEFAULT_EXAM_BOARD,
+  themePreset: DEFAULT_THEME_PRESET,
   banner: {
     enabled: true,
     title: 'HSLC 2027 Special Preparation Notes',
@@ -45,7 +149,7 @@ export const DEFAULT_SETTINGS: AppPublicSettings = {
     targetDate: DEFAULT_COUNTDOWN_TARGET_DATE,
     label: 'Days Left'
   },
-  announcement: '🔥 Special Launch: Get up to 50% discount on all HSLC 2027 Assamese & English medium note sets!',
+  announcement: 'Special Launch: Get up to 50% discount on all HSLC 2027 Assamese & English medium note sets!',
   brandTagline: 'Quality Notes. Better Preparation. Better Results.'
 };
 

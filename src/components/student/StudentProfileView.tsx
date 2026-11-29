@@ -24,9 +24,9 @@ import {
   Download
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { Order } from '../../types';
+import { Order, AppPublicSettings } from '../../types';
 import { getUserOrders, subscribeToUserOrders } from '../../services/orderService';
-import { formatSafeDate } from '../../services/settingsService';
+import { formatSafeDate, getEffectiveExamTitle } from '../../services/settingsService';
 import { PolicyType } from '../common/PolicyModal';
 
 interface StudentProfileViewProps {
@@ -35,6 +35,7 @@ interface StudentProfileViewProps {
   onNavigate?: (view: string, filterParam?: any) => void;
   onOpenPolicy?: (type: PolicyType) => void;
   onOpenAuth?: (initialMode?: 'login' | 'register') => void;
+  settings?: AppPublicSettings | null;
 }
 
 export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
@@ -42,9 +43,11 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   onNavigateToPurchases,
   onNavigate,
   onOpenPolicy,
-  onOpenAuth
+  onOpenAuth,
+  settings
 }) => {
   const { user, profile, updateProfileData, logout, isAdmin } = useAuth();
+  const examTitle = getEffectiveExamTitle(settings);
   const [activeTab, setActiveTab] = useState<'profile' | 'purchases' | 'subjects' | 'policies'>('profile');
   const [displayName, setDisplayName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -494,11 +497,11 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <button
                   type="button"
-                  onClick={() => onNavigate?.('browse', { classLevel: 'HSLC 2027' })}
+                  onClick={() => onNavigate?.('browse', { classLevel: examTitle })}
                   className="p-4 rounded-2xl bg-red-50 hover:bg-red-100 border border-red-200 text-left transition-colors cursor-pointer space-y-1"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-extrabold text-red-900 text-sm">HSLC 2027</span>
+                    <span className="font-extrabold text-red-900 text-sm">{examTitle}</span>
                     <ArrowRight className="w-4 h-4 text-red-700" />
                   </div>
                   <p className="text-xs text-red-700">Special Target Question Banks</p>

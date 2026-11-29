@@ -13,7 +13,8 @@ import {
 import {
   HomepageMediaItem,
   YouTubeFeedVideo,
-  HomepageCarouselSlide
+  HomepageCarouselSlide,
+  AppPublicSettings
 } from '../../types';
 import {
   subscribeToActiveHomepageMedia,
@@ -22,15 +23,18 @@ import {
   buildCarouselSlides,
   validateAndFormatMediaOpenUrl
 } from '../../services/mediaService';
+import { getEffectiveExamTitle } from '../../services/settingsService';
 
 interface MobileMediaCarouselProps {
   onNavigate?: (view: string, filterParam?: any) => void;
+  settings?: AppPublicSettings | null;
 }
 
 const AUTOPLAY_INTERVAL_MS = 5000;
 const SWIPE_THRESHOLD_PX = 42;
 
-export const MobileMediaCarousel: React.FC<MobileMediaCarouselProps> = ({ onNavigate }) => {
+export const MobileMediaCarousel: React.FC<MobileMediaCarouselProps> = ({ onNavigate, settings }) => {
+  const examTitle = getEffectiveExamTitle(settings);
   const [adminMedia, setAdminMedia] = useState<HomepageMediaItem[]>([]);
   const [youtubeVideos, setYoutubeVideos] = useState<YouTubeFeedVideo[]>([]);
   const [excludedVideoIds, setExcludedVideoIds] = useState<string[]>([]);
@@ -298,7 +302,7 @@ export const MobileMediaCarousel: React.FC<MobileMediaCarouselProps> = ({ onNavi
                 Latest Classes & Study PDFs
               </h2>
               <p className="text-xs text-rose-100/90 mt-1">
-                Explore Assam Board HSLC 2027 notes and solved papers.
+                Explore Assam Board {examTitle} notes and solved papers.
               </p>
             </div>
             {onNavigate && (

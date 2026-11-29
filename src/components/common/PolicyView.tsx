@@ -27,12 +27,14 @@ interface PolicyViewProps {
   type: PolicyType;
   onBack: () => void;
   socialLinks?: SocialLinks;
+  examTitle?: string;
 }
 
 export const PolicyView: React.FC<PolicyViewProps> = ({
   type,
   onBack,
-  socialLinks
+  socialLinks,
+  examTitle = 'HSLC 2027'
 }) => {
   const [activeTab, setActiveTab] = useState<PolicyType>(type || 'privacy');
 
@@ -224,7 +226,7 @@ export const PolicyView: React.FC<PolicyViewProps> = ({
                 <section className="space-y-2">
                   <h3 className="font-bold text-stone-900 text-base">1. Scope and Platform Identity</h3>
                   <p>
-                    This Privacy Policy governs the collection, processing, storage, and protection of personal data by <strong>MKR Academy</strong> (&quot;we&quot;, &quot;our&quot;, or &quot;us&quot;), an online educational platform delivering digital study notes, formula sheets, chapter question banks, and examination preparation materials for Class 9, Class 10, and HSLC 2027 students.
+                    This Privacy Policy governs the collection, processing, storage, and protection of personal data by <strong>MKR Academy</strong> (&quot;we&quot;, &quot;our&quot;, or &quot;us&quot;), an online educational platform delivering digital study notes, formula sheets, chapter question banks, and examination preparation materials for Class 9, Class 10, and {examTitle} students.
                   </p>
                 </section>
 
@@ -237,7 +239,7 @@ export const PolicyView: React.FC<PolicyViewProps> = ({
                     <li><strong>Student Identification Data:</strong> Full Name, Email Address, and a 10-digit Indian Mobile Phone Number.</li>
                     <li><strong>Account Credentials:</strong> Encrypted authentication tokens managed via Google Firebase Authentication (Email/Password or Google OAuth). We never see or store plaintext account passwords.</li>
                     <li><strong>Order & Entitlement Records:</strong> Order ID, Razorpay Order ID, Razorpay Payment ID, purchased product title snapshot, amount paid in Indian Rupees (INR), and entitlement activation timestamp.</li>
-                    <li><strong>Academic Preferences:</strong> Selected Class Level (e.g. Class 9, Class 10, HSLC 2027) and Medium of instruction (Assamese Medium, English Medium).</li>
+                    <li><strong>Academic Preferences:</strong> Selected Class Level (e.g. Class 9, Class 10, {examTitle}) and Medium of instruction (Assamese Medium, English Medium).</li>
                   </ul>
                 </section>
 
@@ -463,7 +465,7 @@ export const PolicyView: React.FC<PolicyViewProps> = ({
                     <span>MKR Academy • Educational Mission</span>
                   </h3>
                   <p className="text-stone-700 text-xs sm:text-sm leading-relaxed">
-                    MKR Academy is a premier digital educational portal founded with a single mission: to empower students with precise, comprehensive, and exam-oriented study materials, notes, and question banks. We specialize in Assamese and English medium education for Class 10 & 9 students preparing for SEBA board exams and the HSLC 2027 milestone.
+                    MKR Academy is a premier digital educational portal founded with a single mission: to empower students with precise, comprehensive, and exam-oriented study materials, notes, and question banks. We specialize in Assamese and English medium education for Class 10 & 9 students preparing for SEBA board exams and the {examTitle} milestone.
                   </p>
                 </div>
 
