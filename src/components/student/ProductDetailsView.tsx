@@ -11,7 +11,7 @@ import {
   Share2,
   Eye,
   Check,
-  ShoppingBag
+  ShoppingCart
 } from 'lucide-react';
 import { Product } from '../../types';
 import { getProductPdfList } from '../../services/productService';
@@ -83,6 +83,21 @@ export const ProductDetailsView: React.FC<ProductDetailsViewProps> = ({
   const isUnlocked = Boolean(isPurchased || isFree);
   const pdfs = getProductPdfList(product);
 
+  const getPdfPageLabel = (pdf: { pageCount?: number } | any): string => {
+    const explicitPages = Number(pdf?.pageCount);
+    if (Number.isFinite(explicitPages) && explicitPages > 0) {
+      return `${explicitPages} Pages`;
+    }
+    const totalPages = Number(product.pageCount);
+    if (Number.isFinite(totalPages) && totalPages > 0) {
+      if (pdfs.length === 1) {
+        return `${totalPages} Pages`;
+      }
+      return `~${Math.max(1, Math.round(totalPages / pdfs.length))} Pages`;
+    }
+    return product.fileType || 'PDF Document';
+  };
+
   const handleShare = async () => {
     const res = await shareOrCopyProduct(product);
     if (res.action === 'copied') {
@@ -116,7 +131,8 @@ export const ProductDetailsView: React.FC<ProductDetailsViewProps> = ({
   };
 
   return (
-    <div className="w-full bg-stone-50 py-2.5 sm:py-4 pb-24 animate-in fade-in duration-150">
+    <>
+    <div className="w-full bg-stone-50 py-2.5 sm:py-4 pb-[calc(7rem+env(safe-area-inset-bottom,0px))] sm:pb-28">
       <div className="w-full max-w-5xl mx-auto px-3 sm:px-6 space-y-2.5">
         {/* Compact Top Bar */}
         <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-stone-200/80">
@@ -232,67 +248,104 @@ export const ProductDetailsView: React.FC<ProductDetailsViewProps> = ({
                 </div>
               )}
 
-              {/* Compact Chapters / Included PDFs */}
+              {/* Compact Horizontal Included PDFs List */}
               {pdfs.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
+                <div className="space-y-2 pt-0.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-bold text-stone-900 flex items-center space-x-1.5">
-                      <ListOrdered className="w-3.5 h-3.5 text-red-700" />
+                      <ListOrdered className="w-3.5 h-3.5 text-red-700 shrink-0" />
                       <span>Included PDFs ({pdfs.length})</span>
                     </span>
-                    <span className="text-[10px] font-bold text-emerald-700">
+                    <span className="text-[11px] font-bold text-emerald-700 shrink-0">
                       {isUnlocked ? 'Unlocked' : 'All unlock on 1 payment'}
                     </span>
                   </div>
 
-                  <div className="max-h-28 sm:max-h-32 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-0.5">
-                    {pdfs.map((pdf, idx) => (
-                      <div
-                        key={pdf.id || idx}
-                        className="flex items-center justify-between p-2 rounded-lg bg-stone-50 border border-stone-200 text-xs gap-2"
-                      >
-                        <div className="flex items-center space-x-2 min-w-0">
-                          <span className="w-5 h-5 rounded bg-red-100 text-red-700 font-bold text-[10px] flex items-center justify-center font-mono shrink-0">
-                            {String(idx + 1).padStart(2, '0')}
-                          </span>
-                          <span className="font-semibold text-stone-800 truncate text-[11px]" title={pdf.name}>
-                            {pdf.name}
-                          </span>
-                        </div>
-
-                        {isUnlocked ? (
-                          <div className="flex items-center space-x-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handlePreviewPdf(pdf)}
-                              className="p-1 rounded bg-white border border-stone-200 text-stone-600 hover:text-stone-900 cursor-pointer"
-                              title="Preview PDF"
-                            >
-                              <Eye className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadPdf(pdf)}
-                              className="px-2 py-1 rounded bg-red-700 hover:bg-red-800 text-white font-bold text-[10px] flex items-center space-x-1 cursor-pointer whitespace-nowrap"
-                            >
-                              {isAndroidApp ? (
-                                <>
-                                  <ExternalLink className="w-3 h-3" />
-                                  <span>Drive</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Download className="w-3 h-3" />
-                                  <span>PDF</span>
-                                </>
-                              )}
-                            </button>
+                  <div
+                    className={`flex flex-col gap-2 ${
+                      pdfs.length > 4 ? 'max-h-[340px] overflow-y-auto pr-1' : ''
+                    }`}
+                  >
+                    {pdfs.map((pdf, idx) => {
+                      const entryCover = (pdf as any)?.coverImagePath || imgSrc;
+                      return (
+                        <div
+                          key={pdf.id || idx}
+                          className="flex items-start sm:items-center gap-2 sm:gap-2.5 p-2 sm:p-2.5 rounded-xl bg-stone-50/90 hover:bg-white border border-stone-200 hover:border-red-200 transition-colors min-w-0"
+                        >
+                          {/* 1. Numbered Badge (01, 02, 03) + 2. PDF Cover Thumbnail */}
+                          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                            <span className="w-5 h-5 sm:w-6 sm:h-6 rounded-md bg-red-50 border border-red-200/80 text-red-700 font-bold text-[10px] sm:text-[11px] flex items-center justify-center font-mono tabular-nums shrink-0">
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <div className="w-9 h-11 sm:w-10 sm:h-12 rounded-lg overflow-hidden bg-white border border-stone-200 shadow-2xs shrink-0">
+                              <img
+                                src={entryCover}
+                                alt={pdf.name}
+                                referrerPolicy="no-referrer"
+                                onError={() => {
+                                  if (imgSrc !== FALLBACK_COVER) setImgSrc(FALLBACK_COVER);
+                                }}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
                           </div>
-                        ) : (
-                          <Lock className="w-3.5 h-3.5 text-stone-400 shrink-0" />
-                        )}
-                      </div>
-                    ))}
+
+                          {/* 3. Subject Name + 4. Page Count + 5. Preview & 6. Download Actions */}
+                          <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3">
+                            <div className="min-w-0">
+                              <h3
+                                className="text-xs sm:text-[13px] font-bold text-stone-900 leading-snug line-clamp-1"
+                                title={pdf.name}
+                              >
+                                {pdf.name}
+                              </h3>
+                              <p className="text-[11px] text-stone-500 font-medium mt-0.5 flex items-center gap-1.5 truncate tabular-nums">
+                                <span>{getPdfPageLabel(pdf)}</span>
+                                {product.subject && (
+                                  <>
+                                    <span className="text-stone-300" aria-hidden="true">·</span>
+                                    <span className="truncate">{product.subject}</span>
+                                  </>
+                                )}
+                              </p>
+                            </div>
+
+                            {isUnlocked ? (
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewPdf(pdf)}
+                                  className="inline-flex items-center justify-center gap-1 min-h-[34px] px-2.5 py-1.5 rounded-lg bg-white hover:bg-stone-100 border border-stone-300 text-stone-700 hover:text-stone-900 font-bold text-[11px] transition-colors cursor-pointer whitespace-nowrap"
+                                  title="Preview PDF"
+                                  aria-label={`Preview ${pdf.name}`}
+                                >
+                                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Preview</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadPdf(pdf)}
+                                  className="inline-flex items-center justify-center gap-1 min-h-[34px] px-2.5 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white font-bold text-[11px] shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                                  title="Download PDF"
+                                  aria-label={`Download ${pdf.name}`}
+                                >
+                                  <Download className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Download PDF</span>
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center shrink-0">
+                                <span className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-stone-200 text-stone-500 text-[11px] font-semibold whitespace-nowrap">
+                                  <Lock className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                                  <span>Locked</span>
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -315,33 +368,37 @@ export const ProductDetailsView: React.FC<ProductDetailsViewProps> = ({
           </div>
         </div>
       </div>
+    </div>
 
-      {/* Fixed Floating Bottom CTA Bar */}
-      <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-stone-200 shadow-[0_-4px_20px_rgba(0,0,0,0.08)] px-3 sm:px-6 py-2.5 pb-safe">
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold text-stone-500 truncate max-w-[180px] sm:max-w-sm">
-              {product.title}
-            </p>
-            {isFree ? (
-              <p className="text-base sm:text-lg font-black text-emerald-700 leading-tight">
-                FREE PDF
+      {/* Fixed Floating Bottom CTA */}
+      {isUnlocked ? (
+        <div
+          style={{ position: 'fixed', bottom: 0, left: 0, right: 0 }}
+          className="z-50 bg-white/95 backdrop-blur-md border-t border-stone-200 shadow-[0_-4px_20px_rgba(0,0,0,0.08)] px-3 sm:px-6 py-2.5 pb-safe"
+        >
+          <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-stone-500 truncate max-w-[180px] sm:max-w-sm">
+                {product.title}
               </p>
-            ) : (
-              <div className="flex items-baseline space-x-2">
-                <span className="text-base sm:text-xl font-black text-stone-900 tabular-nums">
-                  ₹{sellingPrice}
-                </span>
-                {originalPrice > sellingPrice && (
-                  <span className="text-xs text-stone-400 line-through font-semibold tabular-nums">
-                    ₹{originalPrice}
+              {isFree ? (
+                <p className="text-base sm:text-lg font-black text-emerald-700 leading-tight">
+                  FREE PDF
+                </p>
+              ) : (
+                <div className="flex items-baseline space-x-2">
+                  <span className="text-base sm:text-xl font-black text-stone-900 tabular-nums">
+                    ₹{sellingPrice}
                   </span>
-                )}
-              </div>
-            )}
-          </div>
+                  {originalPrice > sellingPrice && (
+                    <span className="text-xs text-stone-400 line-through font-semibold tabular-nums">
+                      ₹{originalPrice}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
 
-          {isUnlocked ? (
             <button
               type="button"
               onClick={() => handleDownloadPdf()}
@@ -359,18 +416,64 @@ export const ProductDetailsView: React.FC<ProductDetailsViewProps> = ({
                 </>
               )}
             </button>
-          ) : (
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Mobile: Centered, Prominent Floating Deep-Red Gradient Buy Now Button */}
+          <div
+            style={{
+              position: 'fixed',
+              bottom: 'calc(14px + env(safe-area-inset-bottom, 0px))',
+              left: 0,
+              right: 0
+            }}
+            className="sm:hidden z-50 px-4 flex justify-center pointer-events-none"
+          >
             <button
               type="button"
               onClick={() => onBuyNow(product)}
-              className="px-5 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white font-extrabold text-xs sm:text-sm shadow-md flex items-center space-x-2 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+              className="pointer-events-auto w-full max-w-md min-h-[52px] px-6 py-3.5 rounded-2xl bg-gradient-to-r from-red-800 via-red-700 to-red-600 hover:from-red-900 hover:via-red-800 hover:to-red-700 text-white font-extrabold text-[15px] tracking-wide border border-white/15 shadow-[0_12px_28px_-4px_rgba(127,29,29,0.52),0_4px_12px_rgba(0,0,0,0.18)] hover:shadow-[0_16px_34px_-4px_rgba(127,29,29,0.62)] transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.97] active:translate-y-0 flex items-center justify-center gap-2.5 cursor-pointer select-none whitespace-nowrap"
             >
-              <ShoppingBag className="w-4 h-4" />
-              <span>Buy Now — ₹{sellingPrice}</span>
+              <ShoppingCart className="w-5 h-5 shrink-0" />
+              <span className="tabular-nums">Buy Now — ₹{sellingPrice}</span>
             </button>
-          )}
-        </div>
-      </div>
-    </div>
+          </div>
+
+          {/* Tablet / Desktop: Docked Bottom Purchase Bar */}
+          <div
+            style={{ position: 'fixed', bottom: 0, left: 0, right: 0 }}
+            className="hidden sm:block z-50 bg-white/95 backdrop-blur-md border-t border-stone-200 shadow-[0_-4px_20px_rgba(0,0,0,0.08)] px-6 py-3 pb-safe"
+          >
+            <div className="max-w-5xl mx-auto flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-stone-500 truncate max-w-md">
+                  {product.title}
+                </p>
+                <div className="flex items-baseline space-x-2">
+                  <span className="text-xl font-black text-stone-900 tabular-nums">
+                    ₹{sellingPrice}
+                  </span>
+                  {originalPrice > sellingPrice && (
+                    <span className="text-xs text-stone-400 line-through font-semibold tabular-nums">
+                      ₹{originalPrice}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onBuyNow(product)}
+                className="min-w-[230px] px-7 py-3 rounded-xl bg-gradient-to-r from-red-800 via-red-700 to-red-600 hover:from-red-900 hover:via-red-800 hover:to-red-700 text-white font-extrabold text-sm tracking-wide shadow-[0_8px_22px_-4px_rgba(127,29,29,0.45)] hover:shadow-[0_12px_26px_-4px_rgba(127,29,29,0.55)] transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.97] active:translate-y-0 flex items-center justify-center gap-2.5 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <ShoppingCart className="w-4 h-4 shrink-0" />
+                <span className="tabular-nums">Buy Now — ₹{sellingPrice}</span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </>
   );
 };
