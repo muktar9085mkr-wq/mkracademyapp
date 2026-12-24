@@ -56,13 +56,17 @@ function getOrInitializeFirebase(): MkrFirebaseSingleton {
   const firebaseApp = getApps().length === 0 ? initializeApp(resolvedFirebaseConfig) : getApp();
   const firebaseAuth = getAuth(firebaseApp);
 
+  const isBrowser = typeof window !== 'undefined';
+
   let firestoreDb: Firestore;
   try {
-    firestoreDb = initializeFirestore(
-      firebaseApp,
-      { experimentalAutoDetectLongPolling: true },
-      firestoreDatabaseId
-    );
+    firestoreDb = isBrowser
+      ? initializeFirestore(
+          firebaseApp,
+          { experimentalForceLongPolling: true },
+          firestoreDatabaseId
+        )
+      : initializeFirestore(firebaseApp, {}, firestoreDatabaseId);
   } catch (initErr) {
     appLogger.firebaseWarn('Firestore already initialized; reusing existing instance', initErr);
     firestoreDb = firestoreDatabaseId
@@ -154,36 +158,92 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 }
 
 /**
- * Test connectivity on app boot as per Firebase skill mandate with safe cold-boot timeout
+ * Check if a Firestore error means the server actually responded (reachable & configured)
+ */
+function isReachablePermissionError(error: any): boolean {
+  const code = error?.code || '';
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
+}
+
+/**
+ * Lightweight REST check against the provisioned Firestore database to distinguish
+ * a genuine configuration error (400/404) from a transient browser/proxy WebChannel blip.
+ */
+async function verifyFirestoreConfigViaRest(): Promise<'ok' | 'invalid-config' | 'unreachable'> {
+  if (typeof fetch === 'undefined') return 'unreachable';
+  const projectId = resolvedFirebaseConfig.projectId;
+  const apiKey = resolvedFirebaseConfig.apiKey;
+  const dbId = firestoreDatabaseId || '(default)';
+  if (!projectId || !apiKey) return 'invalid-config';
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/appSettings/public?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, { method: 'GET', signal: controller.signal });
+    if (res.ok || res.status === 403) return 'ok';
+    if (res.status === 400 || res.status === 404) return 'invalid-config';
+    return 'unreachable';
+  } catch {
+    return 'unreachable';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Test connectivity on app boot as per Firebase skill mandate with safe retry & fallback
  */
 export async function testConnection(): Promise<boolean> {
-  try {
-    await withTimeout(
-      getDocFromServer(doc(db, 'test', 'connection')),
-      12000,
-      'Firestore connection test'
-    );
-    return true;
-  } catch (error: any) {
-    const msg = error instanceof Error ? error.message : String(error || '');
-    const code = error?.code || '';
-
-    // Server responded with permission-denied for /test/connection -> Firestore is online & reachable
-    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
-      return true;
-    }
-
-    if (msg.includes('the client is offline')) {
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        console.error('Please check your Firebase configuration.');
-      } else {
-        appLogger.firebaseWarn('Firebase client is currently offline; using local fallback');
-      }
-      return false;
-    }
-
-    // Transient startup timeout or network delay is non-fatal (handled by fallback/cache)
-    appLogger.firebaseWarn('Firestore connectivity check delayed (using fallback/cache)', error);
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    appLogger.firebaseWarn('Device is offline; skipping startup Firestore probe and using cache');
     return false;
   }
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await withTimeout(
+        getDocFromServer(doc(db, 'test', 'connection')),
+        10000,
+        'Firestore connection test'
+      );
+      return true;
+    } catch (error: any) {
+      if (isReachablePermissionError(error)) {
+        return true;
+      }
+
+      const msg = error instanceof Error ? error.message : String(error || '');
+      const code = error?.code || '';
+      const isTransient =
+        code === 'unavailable' ||
+        code === 'deadline-exceeded' ||
+        msg.includes('the client is offline') ||
+        msg.includes('timed out');
+
+      if (attempt === 1 && isTransient) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        continue;
+      }
+
+      if (msg.includes('the client is offline') || code === 'unavailable') {
+        const restStatus = await verifyFirestoreConfigViaRest();
+        if (restStatus === 'invalid-config') {
+          console.error('Please check your Firebase configuration.');
+        } else if (restStatus === 'ok') {
+          appLogger.firebaseWarn('Firestore REST endpoint reachable; streaming transport recovering');
+          return true;
+        } else {
+          appLogger.firebaseWarn('Cloud Firestore temporarily unreachable; operating with local fallback');
+        }
+        return false;
+      }
+
+      appLogger.firebaseWarn('Firestore connectivity check delayed (using fallback/cache)', error);
+      return false;
+    }
+  }
+
+  return false;
 }

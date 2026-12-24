@@ -9,8 +9,7 @@ import {
   X,
   Sparkles,
   FileText,
-  Phone,
-  Menu
+  Phone
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { AppPublicSettings } from '../../types';
@@ -23,6 +22,7 @@ import {
 } from '../../services/settingsService';
 import { BrandLogo } from './BrandLogo';
 import { PolicyType } from './PolicyModal';
+import { ThreeDotMenu } from './ThreeDotMenu';
 
 interface NavbarProps {
   currentView: string;
@@ -279,6 +279,16 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </button>
                 </div>
               )}
+              <ThreeDotMenu
+                variant="desktop"
+                currentView={currentView}
+                purchaseCount={purchaseCount}
+                settings={settings}
+                onNavigate={onNavigate}
+                onOpenProfile={onOpenProfile}
+                onOpenAuth={onOpenAuth}
+                onOpenPolicy={onOpenPolicy}
+              />
             </div>
           </nav>
         </div>
@@ -290,15 +300,18 @@ export const Navbar: React.FC<NavbarProps> = ({
           Configured Mobile Number, and Search Icon.
           ============================================================== */}
       <div className="md:hidden bg-red-700 text-white px-3 py-2.5 shadow-md flex items-center justify-between gap-2 border-b border-red-800">
-        {/* Left: Hamburger Menu Icon -> Opens Profile Page Directly */}
-        <button
-          type="button"
-          onClick={() => onOpenProfile()}
-          className="p-1.5 rounded-lg text-white hover:bg-red-800 active:bg-red-900 transition-colors cursor-pointer shrink-0"
-          aria-label="Open profile"
-        >
-          <Menu className="w-5 h-5" />
-        </button>
+        {/* Left: Existing Menu Icon (beside Logo, Name & Mobile Number) -> Opens Student Account Menu */}
+        <ThreeDotMenu
+          variant="mobile"
+          triggerIcon="menu"
+          currentView={currentView}
+          purchaseCount={purchaseCount}
+          settings={settings}
+          onNavigate={onNavigate}
+          onOpenProfile={onOpenProfile}
+          onOpenAuth={onOpenAuth}
+          onOpenPolicy={onOpenPolicy}
+        />
 
         {/* Center-Left: Dynamic Logo, Brand Name & Configured Mobile Number */}
         <div

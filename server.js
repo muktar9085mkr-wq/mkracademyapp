@@ -114,13 +114,14 @@ function getOrInitializeFirebase() {
   }
   const firebaseApp = getApps().length === 0 ? initializeApp(resolvedFirebaseConfig) : getApp();
   const firebaseAuth = getAuth(firebaseApp);
+  const isBrowser = typeof window !== "undefined";
   let firestoreDb;
   try {
-    firestoreDb = initializeFirestore(
+    firestoreDb = isBrowser ? initializeFirestore(
       firebaseApp,
-      { experimentalAutoDetectLongPolling: true },
+      { experimentalForceLongPolling: true },
       firestoreDatabaseId
-    );
+    ) : initializeFirestore(firebaseApp, {}, firestoreDatabaseId);
   } catch (initErr) {
     appLogger.firebaseWarn("Firestore already initialized; reusing existing instance", initErr);
     firestoreDb = firestoreDatabaseId ? getFirestore(firebaseApp, firestoreDatabaseId) : getFirestore(firebaseApp);
@@ -161,31 +162,72 @@ function handleFirestoreError(error, operationType, path3) {
   console.error("Firestore Error:", JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
-async function testConnection() {
+function isReachablePermissionError(error) {
+  const code = error?.code || "";
+  const msg = error instanceof Error ? error.message : String(error || "");
+  return code === "permission-denied" || msg.includes("Missing or insufficient permissions");
+}
+async function verifyFirestoreConfigViaRest() {
+  if (typeof fetch === "undefined") return "unreachable";
+  const projectId = resolvedFirebaseConfig.projectId;
+  const apiKey = resolvedFirebaseConfig.apiKey;
+  const dbId = firestoreDatabaseId || "(default)";
+  if (!projectId || !apiKey) return "invalid-config";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5e3);
   try {
-    await withTimeout(
-      getDocFromServer(doc(db, "test", "connection")),
-      12e3,
-      "Firestore connection test"
-    );
-    return true;
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error || "");
-    const code = error?.code || "";
-    if (code === "permission-denied" || msg.includes("Missing or insufficient permissions")) {
-      return true;
-    }
-    if (msg.includes("the client is offline")) {
-      if (typeof navigator === "undefined" || navigator.onLine !== false) {
-        console.error("Please check your Firebase configuration.");
-      } else {
-        appLogger.firebaseWarn("Firebase client is currently offline; using local fallback");
-      }
-      return false;
-    }
-    appLogger.firebaseWarn("Firestore connectivity check delayed (using fallback/cache)", error);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/appSettings/public?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, { method: "GET", signal: controller.signal });
+    if (res.ok || res.status === 403) return "ok";
+    if (res.status === 400 || res.status === 404) return "invalid-config";
+    return "unreachable";
+  } catch {
+    return "unreachable";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function testConnection() {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    appLogger.firebaseWarn("Device is offline; skipping startup Firestore probe and using cache");
     return false;
   }
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await withTimeout(
+        getDocFromServer(doc(db, "test", "connection")),
+        1e4,
+        "Firestore connection test"
+      );
+      return true;
+    } catch (error) {
+      if (isReachablePermissionError(error)) {
+        return true;
+      }
+      const msg = error instanceof Error ? error.message : String(error || "");
+      const code = error?.code || "";
+      const isTransient = code === "unavailable" || code === "deadline-exceeded" || msg.includes("the client is offline") || msg.includes("timed out");
+      if (attempt === 1 && isTransient) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        continue;
+      }
+      if (msg.includes("the client is offline") || code === "unavailable") {
+        const restStatus = await verifyFirestoreConfigViaRest();
+        if (restStatus === "invalid-config") {
+          console.error("Please check your Firebase configuration.");
+        } else if (restStatus === "ok") {
+          appLogger.firebaseWarn("Firestore REST endpoint reachable; streaming transport recovering");
+          return true;
+        } else {
+          appLogger.firebaseWarn("Cloud Firestore temporarily unreachable; operating with local fallback");
+        }
+        return false;
+      }
+      appLogger.firebaseWarn("Firestore connectivity check delayed (using fallback/cache)", error);
+      return false;
+    }
+  }
+  return false;
 }
 var getEnvVar, resolvedFirebaseConfig, firestoreDatabaseId, globalStore, firebaseInstances, app, auth, db, storage, ADMIN_EMAIL, OperationType;
 var init_config = __esm({
@@ -676,7 +718,7 @@ function securityHeadersMiddleware(req, res, next) {
   const cspDirectives = [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com https://api.razorpay.com https://apis.google.com https://*.firebaseio.com https://*.firebaseapp.com https://www.gstatic.com https://www.google.com",
-    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.cloudfunctions.net https://api.razorpay.com https://lumberjack.razorpay.com https://identitytoolkit.googleapis.com wss://*.firebaseio.com",
+    "connect-src 'self' https://*.googleapis.com https://firestore.googleapis.com https://*.firebaseio.com https://*.cloudfunctions.net https://api.razorpay.com https://lumberjack.razorpay.com https://identitytoolkit.googleapis.com wss://*.firebaseio.com wss://*.googleapis.com",
     "img-src 'self' data: blob: https://* http://*",
     "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://accounts.google.com https://drive.google.com https://docs.google.com https://www.youtube.com https://www.youtube-nocookie.com https://www.google.com https://*.firebaseapp.com https://*.run.app https://*.aistudio.google.com https://aistudio.google.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
