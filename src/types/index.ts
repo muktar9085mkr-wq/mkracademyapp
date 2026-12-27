@@ -54,6 +54,9 @@ export interface Product {
   driveFileLink?: string; // Google Drive share/view/preview link
   pdfList?: ProductPdfEntry[]; // Multiple Google Drive PDF links under one product
   fileType: string;
+  fileSizeBytes?: number;
+  fileSizeLabel?: string;
+  freeCategory?: string; // e.g. Notes, Important Questions, PYQ, Model Paper, Formula Sheet
   pageCount?: number;
   originalPricePaise: number; // Stored in paise (e.g. 19900 = ₹199)
   sellingPricePaise: number;  // Stored in paise (e.g. 9900 = ₹99, 0 for Free)
@@ -81,6 +84,9 @@ export interface FreeNote {
   coverImagePath: string;
   driveFileLink: string;
   fileType: string;
+  fileSizeBytes?: number;
+  fileSizeLabel?: string;
+  freeCategory?: string;
   pageCount?: number;
   pdfFileName?: string;
   isFree: true;

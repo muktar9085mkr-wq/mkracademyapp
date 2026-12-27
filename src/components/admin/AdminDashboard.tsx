@@ -61,9 +61,23 @@ import {
   UserPlus,
   UserCog
 } from 'lucide-react';
+import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
+import { storage } from '../../firebase/config';
 import { useAuth } from '../../context/AuthContext';
 import { Product, Order, UserProfile, AppPublicSettings, AppLogoSettings, ReconcileAndCleanupResult, ProductPdfEntry, ThemeAccentPreset } from '../../types';
 import { BrandLogo } from '../common/BrandLogo';
+import { FreePdfDocumentIcon } from '../common/FreePdfDocumentIcon';
+import {
+  FREE_PDF_CATEGORY_OPTIONS,
+  FREE_PDF_SUBJECT_THEMES,
+  resolveFreePdfSubjectTheme,
+  resolveFreePdfCategory,
+  detectPdfFileType,
+  formatFileSize,
+  getFreePdfSizeDisplay,
+  hasCustomThumbnail,
+  probeRemotePdfSize
+} from '../../utils/freePdfHelpers';
 import {
   getAllProductsAdmin,
   addProduct,
@@ -312,13 +326,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
   const [freeNoteModalOpen, setFreeNoteModalOpen] = useState<boolean>(false);
   const [editingFreeNote, setEditingFreeNote] = useState<Product | null>(null);
   const [freeNoteTitle, setFreeNoteTitle] = useState<string>('');
-  const [freeNoteSubject, setFreeNoteSubject] = useState<string>('Mathematics');
+  const [freeNoteDescription, setFreeNoteDescription] = useState<string>('');
+  const [freeNoteSubject, setFreeNoteSubject] = useState<string>('Assamese');
+  const [freeNoteCategory, setFreeNoteCategory] = useState<string>('Notes');
   const [freeNoteChapter, setFreeNoteChapter] = useState<string>('');
   const [freeNoteClass, setFreeNoteClass] = useState<string>('HSLC 2027');
   const [freeNoteMedium, setFreeNoteMedium] = useState<string>('Both Mediums');
+  const [freeNoteInputMode, setFreeNoteInputMode] = useState<'url' | 'upload'>('url');
   const [freeNoteDriveLink, setFreeNoteDriveLink] = useState<string>('');
   const [freeNoteCoverUrl, setFreeNoteCoverUrl] = useState<string>('');
-  const [freeNotePageCount, setFreeNotePageCount] = useState<number>(10);
+  const [freeNotePageCount, setFreeNotePageCount] = useState<number>(0);
+  const [freeNoteFileName, setFreeNoteFileName] = useState<string>('');
+  const [freeNoteFileType, setFreeNoteFileType] = useState<string>('PDF');
+  const [freeNoteFileSizeBytes, setFreeNoteFileSizeBytes] = useState<number | undefined>(undefined);
+  const [freeNoteFileSizeLabel, setFreeNoteFileSizeLabel] = useState<string>('');
+  const [freeNoteUploading, setFreeNoteUploading] = useState<boolean>(false);
+  const [freeNoteUploadProgress, setFreeNoteUploadProgress] = useState<number>(0);
+  const [freeNoteProbingSize, setFreeNoteProbingSize] = useState<boolean>(false);
   const [freeNotePublished, setFreeNotePublished] = useState<boolean>(true);
   const [freeNoteSaving, setFreeNoteSaving] = useState<boolean>(false);
   const [freeNoteMessage, setFreeNoteMessage] = useState<string | null>(null);
@@ -1000,7 +1024,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
         category: prodCategory,
         tags: tagsArray,
         chapters: chaptersArray,
-        coverImagePath: prodCoverUrl.trim() || 'https://images.unsplash.com/photo-1532094349884-543bc11b234d?auto=format&fit=crop&w=800&q=80',
+        coverImagePath:
+          prodCoverUrl.trim() ||
+          (prodIsFree || Number(prodSellingPrice) === 0
+            ? ''
+            : 'https://images.unsplash.com/photo-1532094349884-543bc11b234d?auto=format&fit=crop&w=800&q=80'),
         driveFileLink: primaryDriveLink,
         pdfList: cleanedPdfList,
         pdfStoragePath: prodPdfPath.trim() || (primaryDriveLink ? '' : `notes/${generatedSlug}.pdf`),
@@ -1106,13 +1134,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
   const handleOpenAddFreeNote = () => {
     setEditingFreeNote(null);
     setFreeNoteTitle('');
-    setFreeNoteSubject('Mathematics');
+    setFreeNoteDescription('');
+    setFreeNoteSubject('Assamese');
+    setFreeNoteCategory('Notes');
     setFreeNoteChapter('');
     setFreeNoteClass(getEffectiveExamTitle(settings));
     setFreeNoteMedium('Both Mediums');
+    setFreeNoteInputMode('url');
     setFreeNoteDriveLink('');
     setFreeNoteCoverUrl('');
-    setFreeNotePageCount(10);
+    setFreeNotePageCount(0);
+    setFreeNoteFileName('');
+    setFreeNoteFileType('PDF');
+    setFreeNoteFileSizeBytes(undefined);
+    setFreeNoteFileSizeLabel('');
+    setFreeNoteUploading(false);
+    setFreeNoteUploadProgress(0);
+    setFreeNoteProbingSize(false);
     setFreeNotePublished(true);
     setFreeNoteMessage(null);
     setFreeNoteModalOpen(true);
@@ -1121,7 +1159,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
   const handleOpenEditFreeNote = (note: Product) => {
     setEditingFreeNote(note);
     setFreeNoteTitle(note.title || '');
-    let sub = note.subject || 'Mathematics';
+    setFreeNoteDescription(note.shortDescription || note.description || '');
+    let sub = note.subject || 'Assamese';
     if (sub === 'General Science') sub = 'Science';
     if (sub === 'Other Subjects') {
       if (note.pdfFileName?.toLowerCase().includes('assamese') || note.title?.includes('ইণ্টাৰনেটৰ')) {
@@ -1133,26 +1172,119 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
       }
     }
     setFreeNoteSubject(sub);
-    setFreeNoteChapter(note.chapters?.[0] || note.shortDescription || '');
+    setFreeNoteCategory(resolveFreePdfCategory(note));
+    setFreeNoteChapter(note.chapters?.[0] || '');
     setFreeNoteClass(note.classLevel || 'HSLC 2027');
     setFreeNoteMedium(note.medium || 'Both Mediums');
+    setFreeNoteInputMode('url');
     setFreeNoteDriveLink(note.driveFileLink || '');
-    setFreeNoteCoverUrl(note.coverImagePath || '');
-    setFreeNotePageCount(note.pageCount || 10);
+    setFreeNoteCoverUrl(hasCustomThumbnail(note.coverImagePath) ? note.coverImagePath : '');
+    setFreeNotePageCount(note.pageCount || 0);
+    setFreeNoteFileName(note.pdfFileName || '');
+    setFreeNoteFileType(detectPdfFileType(note));
+    setFreeNoteFileSizeBytes(note.fileSizeBytes);
+    setFreeNoteFileSizeLabel(getFreePdfSizeDisplay(note));
+    setFreeNoteUploading(false);
+    setFreeNoteUploadProgress(0);
+    setFreeNoteProbingSize(false);
     setFreeNotePublished(note.published !== false);
     setFreeNoteMessage(null);
     setFreeNoteModalOpen(true);
   };
 
+  const handleFreeNoteFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const isPdf =
+      file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      setFreeNoteMessage('Error: Please select a valid PDF file (.pdf).');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      setFreeNoteMessage('Error: PDF exceeds 25 MB limit. Please upload a smaller file or paste a Google Drive URL.');
+      e.target.value = '';
+      return;
+    }
+
+    // Auto-detect file size, name, and type immediately
+    const formattedSize = formatFileSize(file.size);
+    setFreeNoteFileSizeBytes(file.size);
+    setFreeNoteFileSizeLabel(formattedSize);
+    setFreeNoteFileName(file.name);
+    setFreeNoteFileType('PDF');
+    if (!freeNoteTitle.trim()) {
+      const cleanName = file.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim();
+      if (cleanName) setFreeNoteTitle(cleanName);
+    }
+
+    const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100);
+    const storageRef = ref(storage, `freeNotes/${Date.now()}_${safeFileName}`);
+
+    setFreeNoteUploading(true);
+    setFreeNoteUploadProgress(0);
+    setFreeNoteMessage(null);
+
+    const task = uploadBytesResumable(storageRef, file, {
+      contentType: 'application/pdf'
+    });
+
+    task.on(
+      'state_changed',
+      (snapshot) => {
+        const pct = snapshot.totalBytes > 0
+          ? Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)
+          : 0;
+        setFreeNoteUploadProgress(pct);
+      },
+      (err) => {
+        setFreeNoteUploading(false);
+        setFreeNoteUploadProgress(0);
+        setFreeNoteMessage(
+          `Upload failed (${err?.code === 'storage/unauthorized' ? 'Firebase Storage rules blocked upload' : 'check connection'}). Size (${formattedSize}) was detected — you can paste a Google Drive PDF link instead.`
+        );
+      },
+      async () => {
+        try {
+          const downloadUrl = await getDownloadURL(task.snapshot.ref);
+          setFreeNoteDriveLink(downloadUrl);
+          setFreeNoteUploading(false);
+          setFreeNoteUploadProgress(100);
+          setFreeNoteMessage(`PDF uploaded successfully (${formattedSize}). Click "${editingFreeNote ? 'Save Changes' : 'Publish Free PDF'}" to save.`);
+        } catch {
+          setFreeNoteUploading(false);
+          setFreeNoteMessage('Upload finished, but could not retrieve the download URL. Please paste a Google Drive link instead.');
+        }
+      }
+    );
+  };
+
+  const handleProbeFreeNoteUrlSize = async () => {
+    const targetUrl = freeNoteDriveLink.trim();
+    if (!targetUrl) return;
+    setFreeNoteProbingSize(true);
+    const detected = await probeRemotePdfSize(targetUrl);
+    setFreeNoteProbingSize(false);
+    if (detected) {
+      setFreeNoteFileSizeBytes(detected.bytes);
+      setFreeNoteFileSizeLabel(detected.label);
+      setFreeNoteMessage(`Detected PDF file size: ${detected.label}`);
+    } else {
+      setFreeNoteMessage('Could not auto-detect file size for this link (Google Drive hides headers). You can enter it manually or leave it blank.');
+    }
+  };
+
   const handleSaveFreeNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (freeNoteSaving) return;
+    if (freeNoteSaving || freeNoteUploading) return;
     if (!freeNoteTitle.trim()) {
-      setFreeNoteMessage('Free Note title is required');
+      setFreeNoteMessage('PDF title is required');
       return;
     }
     if (!freeNoteDriveLink.trim()) {
-      setFreeNoteMessage('Valid Google Drive or PDF file link is required');
+      setFreeNoteMessage('Please upload a PDF file or enter a valid Google Drive / PDF URL');
       return;
     }
 
@@ -1160,33 +1292,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
     setFreeNoteMessage(null);
 
     try {
-      const generatedSlug = freeNoteTitle
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/(^-|-$)/g, '');
+      const generatedSlug =
+        freeNoteTitle
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '') || 'free-note';
+
+      const detectedType = detectPdfFileType({
+        fileType: freeNoteFileType,
+        pdfFileName: freeNoteFileName,
+        driveFileLink: freeNoteDriveLink.trim()
+      });
+
+      const cleanDesc = freeNoteDescription.trim();
+      const cleanChapter = freeNoteChapter.trim();
+      const shortDesc =
+        cleanDesc ||
+        (cleanChapter
+          ? `Chapter: ${cleanChapter}`
+          : `Free ${freeNoteCategory.toLowerCase()} for ${freeNoteSubject} (${freeNoteClass}).`);
 
       const payload: Partial<Product> = {
         title: freeNoteTitle.trim(),
-        slug: generatedSlug || 'free-note',
-        shortDescription: freeNoteChapter.trim() ? `Chapter: ${freeNoteChapter.trim()}` : '',
-        description: freeNoteChapter.trim()
-          ? `Free educational chapter notes for ${freeNoteChapter.trim()} (${freeNoteSubject}).`
-          : `Free study materials for ${freeNoteSubject}.`,
+        slug: generatedSlug,
+        shortDescription: shortDesc,
+        description: cleanDesc || shortDesc,
         subject: freeNoteSubject,
+        freeCategory: freeNoteCategory,
         classLevel: freeNoteClass,
         examTarget: `${getEffectiveExamTitle(settings)} Board Exam`,
         medium: freeNoteMedium,
         category: 'Normal',
-        tags: ['Important Questions', 'Chapter-wise Notes', 'Free PDF'],
-        chapters: freeNoteChapter.trim() ? [freeNoteChapter.trim()] : [],
-        coverImagePath:
-          freeNoteCoverUrl.trim() ||
-          'https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8?auto=format&fit=crop&w=800&q=80',
+        tags: Array.from(new Set([freeNoteCategory, 'Free PDF', cleanChapter ? 'Chapter-wise Notes' : ''].filter(Boolean))),
+        chapters: cleanChapter ? [cleanChapter] : [],
+        // Thumbnail is strictly OPTIONAL — empty string triggers the automatic color-coded PDF icon!
+        coverImagePath: freeNoteCoverUrl.trim(),
         driveFileLink: freeNoteDriveLink.trim(),
         pdfStoragePath: '',
-        pdfFileName: `${generatedSlug}.pdf`,
-        fileType: 'PDF Document',
-        pageCount: Number(freeNotePageCount) || 1,
+        pdfFileName: freeNoteFileName.trim() || `${generatedSlug}.pdf`,
+        fileType: detectedType,
+        pageCount: Number(freeNotePageCount) > 0 ? Number(freeNotePageCount) : undefined,
+        fileSizeBytes: typeof freeNoteFileSizeBytes === 'number' && freeNoteFileSizeBytes > 0 ? freeNoteFileSizeBytes : undefined,
+        fileSizeLabel: freeNoteFileSizeLabel.trim() || (freeNoteFileSizeBytes ? formatFileSize(freeNoteFileSizeBytes) : ''),
         originalPricePaise: 0,
         sellingPricePaise: 0,
         isFree: true,
@@ -1194,12 +1341,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
         published: freeNotePublished
       };
 
+      // Clean undefined keys before Firestore write
+      Object.keys(payload).forEach((k) => {
+        if ((payload as any)[k] === undefined) delete (payload as any)[k];
+      });
+
       if (editingFreeNote) {
         await updateFreeNote(editingFreeNote.id, payload);
-        setFreeNoteMessage('Free Note metadata updated successfully!');
+        setFreeNoteMessage('Free PDF updated successfully!');
       } else {
         await addFreeNote(payload as any);
-        setFreeNoteMessage('New Free Note created successfully in freeNotes collection!');
+        setFreeNoteMessage('New Free PDF published and live immediately!');
       }
 
       const [refreshed, refreshedFree] = await Promise.all([
@@ -1215,7 +1367,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
       setTimeout(() => {
         setFreeNoteModalOpen(false);
         setEditingFreeNote(null);
-      }, 1000);
+      }, 900);
     } catch (err: any) {
       setFreeNoteMessage(err.message || 'Failed to save free note');
     } finally {
@@ -3290,33 +3442,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
             </div>
           )}
 
-          {/* TAB: FREE NOTES MANAGER (Dedicated 5-Subject Management) */}
+          {/* TAB: FREE NOTES MANAGER (Dedicated 5-Subject Management with Automatic PDF Icons) */}
           {currentTab === 'free-notes' && (
             <div className="bg-white rounded-2xl border border-stone-200/90 shadow-xs p-4 sm:p-6 lg:p-7 space-y-6 animate-in fade-in">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <div className="inline-flex items-center space-x-1.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2.5 py-0.5 rounded-md uppercase mb-1">
-                    <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Free Study Materials System</span>
-                  </div>
+                  <p className="text-[11px] font-bold text-red-700 mb-0.5">
+                    Free Study Materials
+                  </p>
                   <h2 className="text-xl font-extrabold text-stone-900 font-sans">
-                    Free Notes Manager
+                    Free PDF Library Manager
                   </h2>
                   <p className="text-xs text-stone-500">
-                    Add, edit metadata, and organize 100% free notes across the 5 core subjects without altering paid products.
+                    Upload PDFs or paste Drive links without thumbnails — color-coded subject PDF cards are generated automatically.
                   </p>
                 </div>
 
                 <button
+                  type="button"
                   onClick={handleOpenAddFreeNote}
-                  className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-xs flex items-center space-x-2 transition-all cursor-pointer self-start sm:self-auto"
+                  className="px-4 py-2.5 bg-red-700 hover:bg-red-800 text-white font-bold text-xs rounded-xl shadow-xs flex items-center space-x-2 transition-all cursor-pointer self-start sm:self-auto shrink-0"
                 >
                   <PlusCircle className="w-4 h-4" />
-                  <span>Add New Free Note</span>
+                  <span>Upload Free PDF</span>
                 </button>
               </div>
 
-              {/* 5 Subjects Summary Cards */}
+              {/* 5 Subjects Color-Coded Summary Cards */}
               {(() => {
                 const freeSource = mergedFreeNotes;
                 return (
@@ -3326,17 +3478,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                       onClick={() => setFreeNotesSubjectFilter('all')}
                       className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
                         freeNotesSubjectFilter === 'all'
-                          ? 'bg-stone-900 text-white border-stone-900 shadow-sm'
+                          ? 'bg-red-700 text-white border-red-700 shadow-sm'
                           : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
                       }`}
                     >
-                      <span className="text-[10px] uppercase font-bold block opacity-75">All Subjects</span>
-                      <span className="text-lg font-black">{freeSource.length}</span>
+                      <span className="text-[10px] font-bold block opacity-80">All PDFs</span>
+                      <span className="text-lg font-black tabular-nums">{freeSource.length}</span>
                     </button>
 
                     {FREE_NOTE_SUBJECTS.map((sub) => {
                       const count = freeSource.filter((p) => matchFreeNoteSubject(p, sub.id)).length;
                       const isSelected = freeNotesSubjectFilter === sub.id;
+                      const theme = FREE_PDF_SUBJECT_THEMES[sub.id as keyof typeof FREE_PDF_SUBJECT_THEMES] || FREE_PDF_SUBJECT_THEMES.other;
                       return (
                         <button
                           key={sub.id}
@@ -3344,18 +3497,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                           onClick={() => setFreeNotesSubjectFilter(sub.id)}
                           className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
                             isSelected
-                              ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
-                              : 'bg-white border-stone-200 text-stone-800 hover:border-emerald-300'
+                              ? `${theme.activeFilterBg} ${theme.activeFilterText} ${theme.activeFilterBorder} shadow-sm`
+                              : `bg-white border-stone-200 text-stone-800 ${theme.hoverBorder}`
                           }`}
                         >
                           <div className="flex items-center justify-between text-xs">
-                            <span>{sub.icon}</span>
-                            <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded-full ${isSelected ? 'bg-emerald-900 text-emerald-100' : 'bg-stone-100 text-stone-600'}`}>
+                            <span className={`font-bold text-[11px] truncate ${isSelected ? 'text-white' : theme.labelText}`}>
+                              {sub.name}
+                            </span>
+                            <span className={`text-xs font-extrabold tabular-nums ${isSelected ? 'text-white/90' : 'text-stone-700'}`}>
                               {count}
                             </span>
                           </div>
-                          <span className="text-xs font-bold block mt-1 truncate">{sub.name}</span>
-                          <span className={`text-[10px] block truncate ${isSelected ? 'text-emerald-100' : 'text-stone-400'}`}>
+                          <span className={`text-[10px] block truncate mt-1 ${isSelected ? 'text-white/80' : 'text-stone-400'}`}>
                             {sub.assamese}
                           </span>
                         </button>
@@ -3371,10 +3525,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                   type="text"
                   value={freeNoteSearch}
                   onChange={(e) => setFreeNoteSearch(e.target.value)}
-                  placeholder="Filter free notes by title, topic, or chapter..."
-                  className="w-full bg-stone-50 border border-stone-200 rounded-xl pl-9 pr-3 py-2 text-xs text-stone-900 focus:bg-white focus:outline-none focus:border-emerald-600"
+                  placeholder="Search PDFs by title, subject, or category..."
+                  className="w-full bg-stone-50 border border-stone-200 rounded-xl pl-9 pr-3 py-2.5 text-xs text-stone-900 focus:bg-white focus:outline-none focus:border-red-600"
                 />
-                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-2.5" />
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-3" />
               </div>
 
               {/* Free Notes Table */}
@@ -3386,35 +3540,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                   }
                   if (freeNoteSearch.trim()) {
                     const q = freeNoteSearch.toLowerCase().trim();
-                    const matchesTitle = p.title.toLowerCase().includes(q);
-                    const matchesSubject = (p.subject || '').toLowerCase().includes(q);
-                    const matchesDesc = (p.shortDescription || '').toLowerCase().includes(q);
-                    const matchesChapters = p.chapters?.some((c) => c.toLowerCase().includes(q));
-                    return matchesTitle || matchesSubject || matchesDesc || matchesChapters;
+                    const cat = resolveFreePdfCategory(p).toLowerCase();
+                    return (
+                      (p.title || '').toLowerCase().includes(q) ||
+                      (p.subject || '').toLowerCase().includes(q) ||
+                      cat.includes(q) ||
+                      (p.shortDescription || '').toLowerCase().includes(q) ||
+                      (p.chapters || []).some((c) => c.toLowerCase().includes(q))
+                    );
                   }
                   return true;
                 });
 
                 if (freeList.length === 0) {
                   return (
-                    <div className="bg-stone-50 border-2 border-dashed border-stone-200 rounded-3xl p-8 text-center space-y-3">
-                      <div className="w-12 h-12 bg-emerald-100 text-emerald-700 rounded-2xl flex items-center justify-center mx-auto text-xl">
-                        📖
+                    <div className="bg-stone-50 border border-dashed border-stone-300 rounded-2xl p-8 text-center space-y-3">
+                      <div className="w-12 h-12 bg-red-50 text-red-700 rounded-2xl flex items-center justify-center mx-auto">
+                        <FileText className="w-6 h-6" />
                       </div>
                       <h3 className="text-sm font-bold text-stone-900">
                         {freeNoteSearch || freeNotesSubjectFilter !== 'all'
-                          ? 'No free notes match this filter'
-                          : 'No Free Notes added yet'}
+                          ? 'No free PDFs match this filter'
+                          : 'No free PDFs added yet'}
                       </h3>
                       <p className="text-xs text-stone-500 max-w-md mx-auto">
-                        Click "Add New Free Note" to create a free PDF note for any of the 5 subjects.
+                        Click "Upload Free PDF" to publish a study material. No thumbnail is needed — the card icon is generated automatically.
                       </p>
                       <button
+                        type="button"
                         onClick={handleOpenAddFreeNote}
-                        className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs rounded-xl shadow-xs inline-flex items-center space-x-1.5 transition-colors cursor-pointer"
+                        className="px-4 py-2 bg-red-700 hover:bg-red-800 text-white font-bold text-xs rounded-xl shadow-xs inline-flex items-center space-x-1.5 transition-colors cursor-pointer"
                       >
                         <PlusCircle className="w-3.5 h-3.5" />
-                        <span>Add First Free Note</span>
+                        <span>Upload First Free PDF</span>
                       </button>
                     </div>
                   );
@@ -3423,52 +3581,67 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                 return (
                   <div className="border border-stone-200 rounded-2xl overflow-hidden shadow-2xs">
                     <div className="overflow-x-auto admin-table-scroll w-full">
-                    <table className="w-full min-w-[760px] text-left text-xs">
-                      <thead className="bg-stone-50/90 border-b border-stone-200 text-stone-500 uppercase text-[10px] font-bold tracking-wider">
+                    <table className="w-full min-w-[780px] text-left text-xs">
+                      <thead className="bg-stone-50/90 border-b border-stone-200 text-stone-500 text-[11px] font-bold">
                         <tr>
-                          <th className="py-3 px-4">Title & Chapter</th>
-                          <th className="py-3 px-4">Assigned Subject</th>
-                          <th className="py-3 px-4">Class & Medium</th>
-                          <th className="py-3 px-4">PDF Link</th>
+                          <th className="py-3 px-4">PDF Document</th>
+                          <th className="py-3 px-4">Subject & Category</th>
+                          <th className="py-3 px-4">File Info</th>
+                          <th className="py-3 px-4">File Link</th>
                           <th className="py-3 px-4">Status</th>
                           <th className="py-3 px-4 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-100">
-                        {freeList.map((note) => (
-                          <tr key={note.id} className="hover:bg-red-50/25 transition-colors">
+                        {freeList.map((note) => {
+                          const theme = resolveFreePdfSubjectTheme(note);
+                          const cat = resolveFreePdfCategory(note);
+                          const fType = detectPdfFileType(note);
+                          const fSize = getFreePdfSizeDisplay(note);
+                          const showImg = hasCustomThumbnail(note.coverImagePath);
+
+                          return (
+                          <tr key={note.id} className="hover:bg-stone-50/80 transition-colors">
                             <td className="py-3 px-4">
                               <div className="flex items-center space-x-3">
-                                {note.coverImagePath ? (
+                                {showImg ? (
                                   <img
                                     src={note.coverImagePath}
                                     alt={note.title}
-                                    className="w-10 h-10 object-cover rounded-xl border border-stone-200 shrink-0"
+                                    referrerPolicy="no-referrer"
+                                    className="w-11 h-11 object-cover rounded-xl border border-stone-200 shrink-0"
                                   />
                                 ) : (
-                                  <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-center font-bold text-xs shrink-0">
-                                    PDF
-                                  </div>
+                                  <FreePdfDocumentIcon fileType={fType} theme={theme} size="sm" />
                                 )}
                                 <div className="max-w-xs space-y-0.5">
                                   <p className="font-bold text-stone-900 truncate" title={note.title}>
                                     {note.title}
                                   </p>
-                                  <p className="text-[10px] text-stone-500 truncate">
-                                    {note.chapters?.[0] || note.shortDescription || '100% Free Note'}
+                                  <p className="text-[11px] text-stone-500 truncate">
+                                    {note.shortDescription || note.chapters?.[0] || 'Free Study Material'}
                                   </p>
                                 </div>
                               </div>
                             </td>
 
                             <td className="py-3 px-4">
-                              <span className="inline-flex items-center space-x-1 bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold px-2 py-0.5 rounded-md uppercase">
-                                <span>{note.subject}</span>
-                              </span>
+                              <div className="space-y-0.5">
+                                <span className={`font-bold text-xs block ${theme.labelText}`}>
+                                  {theme.name}
+                                </span>
+                                <span className="text-[11px] text-stone-500 block">
+                                  {cat}
+                                </span>
+                              </div>
                             </td>
 
-                            <td className="py-3 px-4 text-stone-600 text-[11px]">
-                              {note.classLevel} • {note.medium}
+                            <td className="py-3 px-4 text-stone-600 text-[11px] tabular-nums">
+                              <span className="font-bold text-stone-800">{fType}</span>
+                              {fSize ? ` · ${fSize}` : note.pageCount ? ` · ${note.pageCount} pages` : ''}
+                              <span className="block text-stone-400">
+                                {note.classLevel} · {note.medium}
+                              </span>
                             </td>
 
                             <td className="py-3 px-4">
@@ -3477,14 +3650,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                                   href={note.driveFileLink}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="inline-flex items-center space-x-1 text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 px-2 py-1 rounded-md border border-blue-200 transition-colors"
-                                  title="Test Google Drive URL"
+                                  className="inline-flex items-center space-x-1 text-[11px] font-semibold text-blue-700 hover:underline"
+                                  title="Open PDF URL"
                                 >
-                                  <ExternalLink className="w-3 h-3" />
-                                  <span>Open Drive</span>
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                  <span>Open PDF</span>
                                 </a>
                               ) : (
-                                <span className="text-[10px] text-stone-400">No URL</span>
+                                <span className="text-[11px] text-stone-400">No URL</span>
                               )}
                             </td>
 
@@ -3492,14 +3665,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                               <button
                                 type="button"
                                 onClick={() => handleToggleFreeNotePublish(note)}
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold cursor-pointer transition-colors ${
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
                                   note.published !== false
-                                    ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                                    : 'bg-stone-200 text-stone-700 hover:bg-stone-300'
+                                    ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                    : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
                                 }`}
-                                title="Click to toggle active/inactive status"
+                                title="Click to toggle live/draft status"
                               >
-                                {note.published !== false ? 'Active (Live)' : 'Inactive (Draft)'}
+                                {note.published !== false ? 'Live' : 'Draft'}
                               </button>
                             </td>
 
@@ -3508,23 +3681,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                                 <button
                                   type="button"
                                   onClick={() => handleOpenEditFreeNote(note)}
-                                  className="p-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 transition-colors cursor-pointer"
-                                  title="Edit Free Note Metadata"
+                                  className="p-2 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 transition-colors cursor-pointer"
+                                  title="Edit Free PDF"
                                 >
                                   <Edit className="w-3.5 h-3.5" />
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteFreeNote(note.id, note.title)}
-                                  className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 transition-colors cursor-pointer"
-                                  title="Delete Free Note Record (Safe - underlying file is not touched)"
+                                  className="p-2 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 transition-colors cursor-pointer"
+                                  title="Delete Free PDF Record"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                     </div>
@@ -3532,49 +3706,90 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                 );
               })()}
 
-              {/* Dedicated Free Note Modal (Add & Edit) */}
-              {freeNoteModalOpen && (
+              {/* Dedicated Free PDF Modal (Add & Edit) */}
+              {freeNoteModalOpen && (() => {
+                const previewTheme = resolveFreePdfSubjectTheme({
+                  subject: freeNoteSubject,
+                  title: freeNoteTitle,
+                  pdfFileName: freeNoteFileName
+                });
+                const previewType = detectPdfFileType({
+                  fileType: freeNoteFileType,
+                  pdfFileName: freeNoteFileName,
+                  driveFileLink: freeNoteDriveLink
+                });
+                const previewSize =
+                  freeNoteFileSizeLabel.trim() ||
+                  (freeNoteFileSizeBytes ? formatFileSize(freeNoteFileSizeBytes) : '');
+
+                return (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/75 backdrop-blur-xs animate-in fade-in">
-                  <div className="bg-white rounded-3xl w-full max-w-xl max-h-[90vh] overflow-y-auto shadow-2xl border border-stone-200 p-6 sm:p-8 space-y-6">
+                  <div className="bg-white rounded-3xl w-full max-w-xl max-h-[92vh] overflow-y-auto shadow-2xl border border-stone-200 p-5 sm:p-7 space-y-5">
                     <div className="flex items-center justify-between pb-3 border-b border-stone-100">
-                      <div className="flex items-center space-x-2.5">
-                        <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
-                          <Sparkles className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h3 className="font-extrabold text-stone-900 text-base">
-                            {editingFreeNote ? 'Edit Free Note Metadata' : 'Add New Free Note'}
-                          </h3>
-                          <p className="text-[11px] text-stone-500">
-                            Strictly assigns note to one of the 5 subjects. Underlying PDF files remain safe.
-                          </p>
-                        </div>
+                      <div>
+                        <h3 className="font-extrabold text-stone-900 text-base sm:text-lg">
+                          {editingFreeNote ? 'Edit Free PDF' : 'Upload Free PDF'}
+                        </h3>
+                        <p className="text-[11px] text-stone-500">
+                          Thumbnail is optional — your PDF card icon is generated automatically.
+                        </p>
                       </div>
                       <button
+                        type="button"
                         onClick={() => {
                           setFreeNoteModalOpen(false);
                           setEditingFreeNote(null);
                         }}
-                        className="p-1 rounded-lg text-stone-400 hover:text-stone-700 cursor-pointer"
+                        aria-label="Close modal"
+                        className="w-8 h-8 rounded-lg flex items-center justify-center text-stone-400 hover:bg-stone-100 hover:text-stone-700 cursor-pointer"
                       >
-                        ✕
+                        <X className="w-4 h-4" />
                       </button>
                     </div>
 
+                    {/* Automatic Card Preview */}
+                    <div className="flex items-center gap-3.5 p-3.5 rounded-2xl bg-stone-50 border border-stone-200/80">
+                      {hasCustomThumbnail(freeNoteCoverUrl) ? (
+                        <img
+                          src={freeNoteCoverUrl}
+                          alt="Custom thumbnail preview"
+                          referrerPolicy="no-referrer"
+                          className="w-14 h-16 rounded-xl object-cover border border-stone-200 shrink-0"
+                        />
+                      ) : (
+                        <FreePdfDocumentIcon fileType={previewType} theme={previewTheme} size="sm" />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="text-[11px] font-semibold">
+                          <span className={previewTheme.labelText}>{previewTheme.name}</span>
+                          <span className="text-stone-300 mx-1.5">·</span>
+                          <span className="text-stone-600">{freeNoteCategory}</span>
+                        </p>
+                        <p className="text-xs font-bold text-stone-900 truncate">
+                          {freeNoteTitle.trim() || 'Your PDF title preview'}
+                        </p>
+                        <p className="text-[11px] text-stone-500 tabular-nums">
+                          {previewType}
+                          {previewSize ? ` · ${previewSize}` : freeNotePageCount > 0 ? ` · ${freeNotePageCount} pages` : ''}
+                          {!hasCustomThumbnail(freeNoteCoverUrl) && ' · Automatic icon'}
+                        </p>
+                      </div>
+                    </div>
+
                     {freeNoteMessage && (() => {
-                      const isErr = /required|failed|error/i.test(freeNoteMessage);
+                      const isErr = /required|failed|error|exceeds|blocked|could not/i.test(freeNoteMessage);
                       return (
                         <div
-                          className={`p-3 border rounded-xl text-xs font-semibold flex items-center space-x-2 ${
+                          className={`p-3 border rounded-xl text-xs font-semibold flex items-start gap-2 ${
                             isErr
                               ? 'bg-rose-50 border-rose-200 text-rose-800'
                               : 'bg-emerald-50 border-emerald-200 text-emerald-800'
                           }`}
                         >
                           {isErr ? (
-                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                           ) : (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                           )}
                           <span>{freeNoteMessage}</span>
                         </div>
@@ -3582,73 +3797,178 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                     })()}
 
                     <form onSubmit={handleSaveFreeNote} className="space-y-4 text-xs">
-                      {/* Subject Selection (The 5 Core Subjects) */}
+                      {/* PDF Title */}
                       <div>
                         <label className="block text-stone-700 font-bold mb-1">
-                          Subject <span className="text-red-600">*</span>
-                        </label>
-                        <select
-                          value={freeNoteSubject}
-                          onChange={(e) => setFreeNoteSubject(e.target.value)}
-                          className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 text-stone-900 font-semibold focus:outline-none focus:border-emerald-600 cursor-pointer"
-                        >
-                          <option value="Mathematics">Mathematics (গণিত)</option>
-                          <option value="Science">Science (সাধাৰণ বিজ্ঞান)</option>
-                          <option value="English">English (ইংৰাজী)</option>
-                          <option value="Social Science">Social Science (সমাজ বিজ্ঞান)</option>
-                          <option value="Assamese">Assamese (অসমীয়া)</option>
-                        </select>
-                      </div>
-
-                      {/* Title */}
-                      <div>
-                        <label className="block text-stone-700 font-bold mb-1">
-                          Free Note Title <span className="text-red-600">*</span>
+                          PDF Title <span className="text-red-600">*</span>
                         </label>
                         <input
                           type="text"
                           required
                           value={freeNoteTitle}
                           onChange={(e) => setFreeNoteTitle(e.target.value)}
-                          placeholder="e.g. Acid, Bases and Salts - Complete Free Notes"
-                          className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 text-stone-900 focus:outline-none focus:border-emerald-600"
+                          placeholder="e.g. Acids, Bases and Salts - Complete Free Notes"
+                          className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2.5 text-stone-900 focus:bg-white focus:outline-none focus:border-red-600"
                         />
                       </div>
 
-                      {/* Chapter / Topic */}
+                      {/* Description */}
                       <div>
                         <label className="block text-stone-700 font-bold mb-1">
-                          Chapter or Topic Name
+                          Description
                         </label>
-                        <input
-                          type="text"
-                          value={freeNoteChapter}
-                          onChange={(e) => setFreeNoteChapter(e.target.value)}
-                          placeholder="e.g. Chapter 2 - Acids, Bases & Salts"
-                          className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 text-stone-900 focus:outline-none focus:border-emerald-600"
+                        <textarea
+                          rows={2}
+                          value={freeNoteDescription}
+                          onChange={(e) => setFreeNoteDescription(e.target.value)}
+                          placeholder="Short summary for students (e.g. Chapter-wise solved answers and important questions)."
+                          className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 text-stone-900 focus:bg-white focus:outline-none focus:border-red-600 resize-none"
                         />
                       </div>
 
-                      {/* Google Drive PDF URL */}
-                      <div>
-                        <label className="block text-stone-700 font-bold mb-1">
-                          PDF File Link (Google Drive / Storage URL) <span className="text-red-600">*</span>
-                        </label>
-                        <input
-                          type="url"
-                          required
-                          value={freeNoteDriveLink}
-                          onChange={(e) => setFreeNoteDriveLink(e.target.value)}
-                          placeholder="https://drive.google.com/file/d/..."
-                          className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 text-stone-900 focus:outline-none focus:border-emerald-600 font-mono text-[11px]"
-                        />
-                        <p className="text-[10px] text-stone-400 mt-1">
-                          Enter your shareable Google Drive link with "Anyone with the link can view" permission.
-                        </p>
-                      </div>
-
-                      {/* Class Level & Medium */}
+                      {/* Subject & Category */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-stone-700 font-bold mb-1">
+                            Subject <span className="text-red-600">*</span>
+                          </label>
+                          <select
+                            value={freeNoteSubject}
+                            onChange={(e) => setFreeNoteSubject(e.target.value)}
+                            className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2.5 text-stone-900 font-semibold focus:outline-none focus:border-red-600 cursor-pointer"
+                          >
+                            <option value="Assamese">Assamese (অসমীয়া)</option>
+                            <option value="English">English (ইংৰাজী)</option>
+                            <option value="Science">Science (সাধাৰণ বিজ্ঞান)</option>
+                            <option value="Social Science">Social Science (সমাজ বিজ্ঞান)</option>
+                            <option value="Mathematics">Mathematics (গণিত)</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-stone-700 font-bold mb-1">
+                            Category <span className="text-red-600">*</span>
+                          </label>
+                          <select
+                            value={freeNoteCategory}
+                            onChange={(e) => setFreeNoteCategory(e.target.value)}
+                            className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2.5 text-stone-900 font-semibold focus:outline-none focus:border-red-600 cursor-pointer"
+                          >
+                            {FREE_PDF_CATEGORY_OPTIONS.map((cat) => (
+                              <option key={cat} value={cat}>{cat}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* PDF Source: URL or Direct Upload */}
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-stone-700 font-bold">
+                            PDF File URL / Upload <span className="text-red-600">*</span>
+                          </label>
+                          <div className="inline-flex bg-stone-100 p-0.5 rounded-lg">
+                            <button
+                              type="button"
+                              onClick={() => setFreeNoteInputMode('url')}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                freeNoteInputMode === 'url'
+                                  ? 'bg-white text-stone-900 shadow-2xs'
+                                  : 'text-stone-500 hover:text-stone-800'
+                              }`}
+                            >
+                              PDF / Drive URL
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setFreeNoteInputMode('upload')}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                                freeNoteInputMode === 'upload'
+                                  ? 'bg-white text-stone-900 shadow-2xs'
+                                  : 'text-stone-500 hover:text-stone-800'
+                              }`}
+                            >
+                              Upload PDF File
+                            </button>
+                          </div>
+                        </div>
+
+                        {freeNoteInputMode === 'upload' ? (
+                          <div className="space-y-2">
+                            <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-stone-300 hover:border-red-400 bg-stone-50 hover:bg-red-50/30 rounded-xl p-5 cursor-pointer transition-colors text-center">
+                              <Upload className="w-5 h-5 text-red-700" />
+                              <span className="font-bold text-stone-800">
+                                {freeNoteUploading
+                                  ? `Uploading... ${freeNoteUploadProgress}%`
+                                  : freeNoteFileName
+                                  ? `Selected: ${freeNoteFileName}`
+                                  : 'Click to choose a PDF file (max 25 MB)'}
+                              </span>
+                              <span className="text-[11px] text-stone-500">
+                                File type (PDF) and exact file size are detected automatically.
+                              </span>
+                              <input
+                                type="file"
+                                accept=".pdf,application/pdf"
+                                onChange={handleFreeNoteFileSelected}
+                                disabled={freeNoteUploading}
+                                className="hidden"
+                              />
+                            </label>
+                            {freeNoteUploading && (
+                              <div className="w-full h-1.5 bg-stone-200 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-red-700 transition-all duration-150"
+                                  style={{ width: `${freeNoteUploadProgress}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="url"
+                                required
+                                value={freeNoteDriveLink}
+                                onChange={(e) => {
+                                  setFreeNoteDriveLink(e.target.value);
+                                  setFreeNoteFileType(detectPdfFileType({ driveFileLink: e.target.value, pdfFileName: freeNoteFileName }));
+                                }}
+                                placeholder="https://drive.google.com/file/d/... or direct .pdf URL"
+                                className="flex-1 bg-stone-50 border border-stone-300 rounded-xl px-3 py-2.5 text-stone-900 focus:bg-white focus:outline-none focus:border-red-600 font-mono text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleProbeFreeNoteUrlSize}
+                                disabled={!freeNoteDriveLink.trim() || freeNoteProbingSize}
+                                className="px-3 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 disabled:opacity-50 text-stone-700 font-bold text-[11px] whitespace-nowrap cursor-pointer shrink-0"
+                              >
+                                {freeNoteProbingSize ? 'Checking...' : 'Detect size'}
+                              </button>
+                            </div>
+                            <p className="text-[10px] text-stone-400">
+                              For Google Drive, set sharing permission to "Anyone with the link can view".
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Optional File Size, Class & Medium */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-stone-700 font-bold mb-1">
+                            File Size (Auto / Optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={freeNoteFileSizeLabel}
+                            onChange={(e) => setFreeNoteFileSizeLabel(e.target.value)}
+                            placeholder="e.g. 2.4 MB"
+                            className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 text-stone-900 focus:bg-white focus:outline-none focus:border-red-600"
+                          />
+                        </div>
+
                         <div>
                           <label className="block text-stone-700 font-bold mb-1">Class Level</label>
                           <select
@@ -3681,63 +4001,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                         </div>
                       </div>
 
-                      {/* Thumbnail URL */}
+                      {/* Optional Thumbnail URL */}
                       <div>
-                        <label className="block text-stone-700 font-bold mb-1">Thumbnail Cover URL (Optional)</label>
+                        <label className="block text-stone-700 font-bold mb-1">
+                          Thumbnail Image URL <span className="font-normal text-stone-400">(Optional)</span>
+                        </label>
                         <input
                           type="url"
                           value={freeNoteCoverUrl}
                           onChange={(e) => setFreeNoteCoverUrl(e.target.value)}
-                          placeholder="https://..."
-                          className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 text-stone-900 font-mono text-[11px]"
+                          placeholder="Leave empty to use the automatic PDF icon"
+                          className="w-full bg-stone-50 border border-stone-300 rounded-xl px-3 py-2 text-stone-900 font-mono text-[11px] focus:bg-white focus:outline-none focus:border-red-600"
                         />
                       </div>
 
                       {/* Active Status */}
                       <div className="p-3 bg-stone-50 rounded-xl border border-stone-200 flex items-center justify-between">
                         <div>
-                          <span className="font-bold text-stone-900">Active Status</span>
+                          <span className="font-bold text-stone-900">Publish Immediately</span>
                           <p className="text-[10px] text-stone-500">
-                            Active notes are visible immediately to all students on the website.
+                            Visible instantly in the Free Study Materials section for students.
                           </p>
                         </div>
                         <input
                           type="checkbox"
                           checked={freeNotePublished}
                           onChange={(e) => setFreeNotePublished(e.target.checked)}
-                          className="w-4 h-4 text-emerald-600 rounded cursor-pointer"
+                          className="w-4 h-4 accent-red-700 rounded cursor-pointer"
                         />
                       </div>
 
                       {/* Action buttons */}
-                      <div className="pt-3 border-t border-stone-100 flex items-center justify-end space-x-2">
+                      <div className="pt-3 border-t border-stone-100 flex items-center justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => {
                             setFreeNoteModalOpen(false);
                             setEditingFreeNote(null);
                           }}
-                          className="px-4 py-2 border border-stone-300 text-stone-700 font-bold rounded-xl hover:bg-stone-50 transition-colors cursor-pointer"
+                          className="px-4 py-2.5 border border-stone-300 text-stone-700 font-bold rounded-xl hover:bg-stone-50 transition-colors cursor-pointer"
                         >
                           Cancel
                         </button>
                         <button
                           type="submit"
-                          disabled={freeNoteSaving}
-                          className="px-6 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:bg-stone-300 text-white font-bold rounded-xl shadow-sm transition-all cursor-pointer flex items-center space-x-1.5"
+                          disabled={freeNoteSaving || freeNoteUploading}
+                          className="px-6 py-2.5 bg-red-700 hover:bg-red-800 disabled:bg-stone-300 text-white font-bold rounded-xl shadow-sm transition-all cursor-pointer flex items-center gap-1.5"
                         >
                           {freeNoteSaving ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
                             <Save className="w-3.5 h-3.5" />
                           )}
-                          <span>{editingFreeNote ? 'Save Changes' : 'Create Free Note'}</span>
+                          <span>{editingFreeNote ? 'Save Changes' : 'Publish Free PDF'}</span>
                         </button>
                       </div>
                     </form>
                   </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
           )}
 

@@ -268,11 +268,20 @@ export interface FreeNoteSubjectConfig {
 
 export const FREE_NOTE_SUBJECTS: FreeNoteSubjectConfig[] = [
   {
-    id: 'mathematics',
-    name: 'Mathematics',
-    assamese: 'গণিত',
-    icon: '📐',
-    badgeBg: 'bg-blue-100 text-blue-800',
+    id: 'assamese',
+    name: 'Assamese',
+    assamese: 'অসমীয়া',
+    icon: '✍️',
+    badgeBg: 'bg-rose-50 text-rose-700',
+    badgeText: 'text-rose-700',
+    accentBorder: 'hover:border-rose-300'
+  },
+  {
+    id: 'english',
+    name: 'English',
+    assamese: 'ইংৰাজী',
+    icon: '📖',
+    badgeBg: 'bg-blue-50 text-blue-700',
     badgeText: 'text-blue-700',
     accentBorder: 'hover:border-blue-300'
   },
@@ -281,36 +290,27 @@ export const FREE_NOTE_SUBJECTS: FreeNoteSubjectConfig[] = [
     name: 'Science',
     assamese: 'সাধাৰণ বিজ্ঞান',
     icon: '🔬',
-    badgeBg: 'bg-emerald-100 text-emerald-800',
+    badgeBg: 'bg-emerald-50 text-emerald-700',
     badgeText: 'text-emerald-700',
     accentBorder: 'hover:border-emerald-300'
-  },
-  {
-    id: 'english',
-    name: 'English',
-    assamese: 'ইংৰাজী',
-    icon: '📖',
-    badgeBg: 'bg-indigo-100 text-indigo-800',
-    badgeText: 'text-indigo-700',
-    accentBorder: 'hover:border-indigo-300'
   },
   {
     id: 'social-science',
     name: 'Social Science',
     assamese: 'সমাজ বিজ্ঞান',
     icon: '🌍',
-    badgeBg: 'bg-amber-100 text-amber-800',
-    badgeText: 'text-amber-700',
-    accentBorder: 'hover:border-amber-300'
+    badgeBg: 'bg-purple-50 text-purple-700',
+    badgeText: 'text-purple-700',
+    accentBorder: 'hover:border-purple-300'
   },
   {
-    id: 'assamese',
-    name: 'Assamese',
-    assamese: 'অসমীয়া',
-    icon: '✍️',
-    badgeBg: 'bg-rose-100 text-rose-800',
-    badgeText: 'text-rose-700',
-    accentBorder: 'hover:border-rose-300'
+    id: 'mathematics',
+    name: 'Mathematics',
+    assamese: 'গণিত',
+    icon: '📐',
+    badgeBg: 'bg-orange-50 text-orange-700',
+    badgeText: 'text-orange-700',
+    accentBorder: 'hover:border-orange-300'
   }
 ];
 
