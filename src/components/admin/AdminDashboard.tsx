@@ -57,7 +57,9 @@ import {
   PanelLeftOpen,
   Clapperboard,
   Palette,
-  Upload
+  Upload,
+  UserPlus,
+  UserCog
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { Product, Order, UserProfile, AppPublicSettings, AppLogoSettings, ReconcileAndCleanupResult, ProductPdfEntry, ThemeAccentPreset } from '../../types';
@@ -131,6 +133,12 @@ const PyqManager = lazy(() =>
 const HomepageMediaManager = lazy(() =>
   import('./HomepageMediaManager').then((m) => ({ default: m.HomepageMediaManager }))
 );
+const AdminCreateStudentPurchaseModal = lazy(() =>
+  import('./AdminCreateStudentPurchaseModal').then((m) => ({ default: m.AdminCreateStudentPurchaseModal }))
+);
+const StaffManagementManager = lazy(() =>
+  import('./StaffManagementManager').then((m) => ({ default: m.StaffManagementManager }))
+);
 import { getAllSessionsAdmin, UserSession } from '../../services/sessionService';
 
 interface AdminDashboardProps {
@@ -146,6 +154,8 @@ type AdminTab =
   | 'free-notes'
   | 'pyq'
   | 'students'
+  | 'create-student'
+  | 'staff-management'
   | 'sessions'
   | 'reports'
   | 'orders'
@@ -173,6 +183,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
   const [loading, setLoading] = useState(true);
   const [auditLogs, setAuditLogs] = useState<AdminActivityLog[]>([]);
   const [auditLogsLoading, setAuditLogsLoading] = useState(false);
+  const [createStudentReturnTab, setCreateStudentReturnTab] = useState<AdminTab>('students');
+  const [studentsRefreshKey, setStudentsRefreshKey] = useState(0);
+
+  const openCreateStudentPage = (fromTab: AdminTab) => {
+    setCreateStudentReturnTab(fromTab);
+    setCurrentTab('create-student');
+    setMobileSidebarOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   // Close mobile drawer on Escape and lock body scroll while open
   useEffect(() => {
@@ -1487,6 +1506,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
     pyq: 'PYQ Papers Manager',
     orders: 'Orders & Payments',
     students: 'User Directory',
+    'create-student': 'Create Student & Manual Purchase',
+    'staff-management': 'Staff Management',
     sessions: 'Active Sessions',
     reports: 'Export Reports',
     banner: 'Banner Management',
@@ -1544,6 +1565,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
           pendingBadge: pendingOrders.length > 0 ? pendingOrders.length : undefined
         },
         { id: 'students', label: 'User Directory', icon: Users, badge: students.length },
+        { id: 'create-student', label: 'Create Student & Assign', icon: UserPlus },
+        { id: 'staff-management', label: 'Staff Management', icon: UserCog },
         { id: 'sessions', label: 'Active Sessions', icon: Smartphone, badge: sessions.length },
         { id: 'reports', label: 'Export Reports', icon: BarChart3 }
       ]
@@ -3747,7 +3770,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                   </p>
                 </div>
 
-                <div className="flex items-center space-x-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <div className="relative max-w-xs">
                     <input
                       type="text"
@@ -3758,6 +3781,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
                     />
                     <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-2" />
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => openCreateStudentPage('orders')}
+                    className="px-3.5 py-1.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer shrink-0 shadow-xs"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Create Student &amp; Manual Purchase</span>
+                  </button>
                 </div>
               </div>
 
@@ -4567,8 +4598,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onBackToStore, o
           {currentTab === 'students' && (
             <Suspense fallback={<div className="py-16 text-center text-xs font-semibold text-stone-500">Loading students directory...</div>}>
               <UserDirectoryManager
+                key={studentsRefreshKey}
                 sessions={sessions}
                 onRefreshAll={loadAllAdminData}
+                onOpenCreateStudent={() => openCreateStudentPage('students')}
+              />
+            </Suspense>
+          )}
+
+          {/* TAB: CREATE STUDENT ACCOUNT & MANUAL PURCHASE (FULL PAGE) */}
+          {currentTab === 'create-student' && (
+            <Suspense fallback={<div className="py-16 text-center text-xs font-semibold text-stone-500">Loading student creation page...</div>}>
+              <AdminCreateStudentPurchaseModal
+                variant="page"
+                isOpen={true}
+                onClose={() => {
+                  setCurrentTab(createStudentReturnTab === 'create-student' ? 'students' : createStudentReturnTab);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                products={products}
+                adminEmail={user?.email || 'muktar9085mkr@gmail.com'}
+                actorUid={user?.uid}
+                actorName={user?.displayName || 'Super Admin'}
+                actorRole="super_admin"
+                onComplete={() => {
+                  loadAllAdminData();
+                  setStudentsRefreshKey((k) => k + 1);
+                }}
+              />
+            </Suspense>
+          )}
+
+          {/* TAB: STAFF MANAGEMENT (SUPER ADMIN ONLY) */}
+          {currentTab === 'staff-management' && (
+            <Suspense fallback={<div className="py-16 text-center text-xs font-semibold text-stone-500">Loading staff management...</div>}>
+              <StaffManagementManager
+                orders={orders}
+                superAdminUid={user?.uid || ''}
+                superAdminEmail={user?.email || 'muktar9085mkr@gmail.com'}
               />
             </Suspense>
           )}

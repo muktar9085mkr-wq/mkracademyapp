@@ -22,7 +22,7 @@ const getEnvVar = (key: string): string | undefined => {
   return undefined;
 };
 
-const resolvedFirebaseConfig = {
+export const resolvedFirebaseConfig = {
   apiKey: getEnvVar('VITE_FIREBASE_API_KEY') || firebaseConfig.apiKey,
   authDomain: getEnvVar('VITE_FIREBASE_AUTH_DOMAIN') || firebaseConfig.authDomain,
   projectId: getEnvVar('VITE_FIREBASE_PROJECT_ID') || firebaseConfig.projectId,

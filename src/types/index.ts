@@ -112,6 +112,11 @@ export interface UserProfile {
   restoredAt?: string | null;
   restoredBy?: string | null;
   lastLoginAt?: string;
+  // Admin-created account & first-login security flags (never stores password)
+  mustChangePassword?: boolean;
+  createdByAdmin?: boolean;
+  createdByAdminEmail?: string;
+  passwordChangedAt?: string;
 }
 
 export type OrderStatus = 'pending' | 'paid' | 'failed' | 'refunded' | 'manually_approved';
@@ -144,6 +149,8 @@ export interface Order {
   // Manual Payment Approval audit fields
   approvedByAdminEmail?: string;
   approvedByAdminUid?: string;
+  approvedByRole?: 'super_admin' | 'staff_admin';
+  paymentReference?: string;
   approvedAt?: string;
   approvalRemark?: string;
   approvalMethod?: 'razorpay_automatic' | 'admin_manual';
@@ -176,9 +183,16 @@ export interface Purchase {
   createdAt: string;
   // Audit fields
   approvalMethod?: 'razorpay_automatic' | 'admin_manual';
+  approvedByAdminUid?: string;
   approvedByAdminEmail?: string;
+  approvedByRole?: 'super_admin' | 'staff_admin';
+  amountPaise?: number;
+  paymentReference?: string;
   approvedAt?: string;
   approvalRemark?: string;
+  revokedAt?: string;
+  revokedBy?: string;
+  revokeReason?: string;
 }
 
 export interface PromotionalBanner {
@@ -274,4 +288,66 @@ export interface HomepageCarouselSlide {
   source: 'auto_youtube' | 'manual_admin';
   driveKind?: 'pdf' | 'video' | 'document' | 'file';
 }
+
+export type AppUserRole = 'super_admin' | 'staff_admin' | 'student';
+
+export interface StaffAccount {
+  uid: string;
+  displayName: string;
+  email: string;
+  phoneNumber?: string;
+  role: 'staff_admin';
+  active: boolean;
+  mustChangePassword?: boolean;
+  createdByUid?: string;
+  createdByEmail?: string;
+  passwordChangedAt?: string;
+  removedAt?: string;
+  removedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type StaffActivityAction =
+  | 'student_created'
+  | 'manual_purchase_granted'
+  | 'manual_purchase_revoked'
+  | 'whatsapp_shared';
+
+export interface StaffActivityLog {
+  id: string;
+  staffUid: string;
+  staffEmail: string;
+  staffName?: string;
+  action: StaffActivityAction;
+  studentUid?: string;
+  studentEmail?: string;
+  studentName?: string;
+  productIds?: string[];
+  productTitles?: string[];
+  amountPaise?: number;
+  paymentReference?: string;
+  remark?: string;
+  createdAt: string;
+}
+
+export interface DailySalesPoint {
+  dateKey: string;
+  label: string;
+  count: number;
+  amountPaise: number;
+  amountRupees: number;
+}
+
+export interface StaffSalesSummary {
+  totalOrders14d: number;
+  totalRevenuePaise14d: number;
+  totalRevenueRupees14d: number;
+  todayOrders: number;
+  todayRevenueRupees: number;
+  allTimeOrders: number;
+  allTimeRevenueRupees: number;
+  dailyBreakdown: DailySalesPoint[];
+}
+
 

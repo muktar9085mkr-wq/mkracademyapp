@@ -31,6 +31,7 @@ import { Navbar } from './components/common/Navbar';
 import { Footer } from './components/common/Footer';
 import { HomeView } from './components/student/HomeView';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { ForcePasswordChangeModal } from './components/student/ForcePasswordChangeModal';
 import type { PolicyType } from './components/common/PolicyModal';
 import { appLogger, lazyWithRetry, withTimeout } from './utils/appLogger';
 
@@ -86,6 +87,12 @@ const AdminDashboard = lazy(() =>
   lazyWithRetry(
     () => import('./components/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
     'AdminDashboard'
+  )
+);
+const StaffAdminDashboard = lazy(() =>
+  lazyWithRetry(
+    () => import('./components/staff/StaffAdminDashboard').then((m) => ({ default: m.StaffAdminDashboard })),
+    'StaffAdminDashboard'
   )
 );
 const PreviousPapersView = lazy(() =>
@@ -153,6 +160,7 @@ export type AppView =
   | 'purchases'
   | 'previous-papers'
   | 'admin'
+  | 'staff'
   | 'product-details'
   | 'checkout'
   | 'auth'
@@ -200,6 +208,7 @@ export function getViewFromUrl(): AppView {
   if (viewParam === 'purchases' || viewParam === 'my-purchases') return 'purchases';
   if (viewParam === 'previous-papers' || viewParam === 'pyq' || viewParam === 'question-papers') return 'previous-papers';
   if (viewParam === 'admin') return 'admin';
+  if (viewParam === 'staff' || viewParam === 'staff-admin') return 'staff';
   if (viewParam === 'profile' || viewParam === 'account') return 'profile';
   if (viewParam === 'auth' || viewParam === 'login' || viewParam === 'register') return 'auth';
   if (viewParam === 'product' || viewParam === 'details') return 'product-details';
@@ -214,6 +223,7 @@ export function getViewFromUrl(): AppView {
   if (pathname.startsWith('/purchases') || pathname.startsWith('/my-purchases')) return 'purchases';
   if (pathname.startsWith('/previous-papers') || pathname.startsWith('/pyq') || pathname.startsWith('/question-papers')) return 'previous-papers';
   if (pathname.startsWith('/admin')) return 'admin';
+  if (pathname.startsWith('/staff')) return 'staff';
   if (pathname.startsWith('/profile') || pathname.startsWith('/account')) return 'profile';
   if (pathname.startsWith('/login') || pathname.startsWith('/register') || pathname.startsWith('/auth')) return 'auth';
   if (pathname.startsWith('/checkout') || searchParams.has('checkout')) return 'checkout';
@@ -255,6 +265,8 @@ export function getPathForView(
       return '/previous-papers';
     case 'admin':
       return '/admin';
+    case 'staff':
+      return '/staff';
     case 'profile':
       return '/profile';
     case 'auth':
@@ -271,7 +283,7 @@ export function getPathForView(
 }
 
 function AppContent() {
-  const { user, isAdmin, authInitialized, retryAuthSync } = useAuth();
+  const { user, profile, staffProfile, isAdmin, isStaffAdmin, authInitialized, retryAuthSync } = useAuth();
 
   // Navigation State - Defaults to App Home ('home') on launch
   const [currentView, setCurrentView] = useState<AppView>(() => getViewFromUrl());
@@ -309,6 +321,7 @@ function AppContent() {
   const [showExitToast, setShowExitToast] = useState(false);
   const [pendingDownloadToast, setPendingDownloadToast] = useState<string | null>(null);
   const [unavailableProductNotice, setUnavailableProductNotice] = useState<string | null>(null);
+  const [pendingRoleRedirect, setPendingRoleRedirect] = useState<boolean>(false);
 
   // Synchronous refs for browser / Android back navigation
   const currentViewRef = useRef(currentView);
@@ -732,6 +745,7 @@ function AppContent() {
     else if (targetView === 'purchases') targetPath = '/purchases';
     else if (targetView === 'previous-papers') targetPath = '/previous-papers';
     else if (targetView === 'admin') targetPath = '/admin';
+    else if (targetView === 'staff') targetPath = '/staff';
     else if (targetView === 'profile') targetPath = '/profile';
     else if (targetView === 'auth') targetPath = authInitialMode === 'register' ? '/register' : '/login';
 
@@ -861,11 +875,43 @@ function AppContent() {
   // Protected views should wait cleanly for auth initialization (public views never block on auth)
   const isProtectedView =
     currentView === 'admin' ||
+    currentView === 'staff' ||
     currentView === 'purchases' ||
     currentView === 'profile' ||
     currentView === 'checkout';
 
-  // If in Admin Panel View (only after auth has resolved and verified admin)
+  const mustForcePasswordChange =
+    authInitialized &&
+    user &&
+    (Boolean(profile?.mustChangePassword) || Boolean(isStaffAdmin && staffProfile?.mustChangePassword));
+
+  // Role-based automatic redirect: Staff Admin visiting /admin is strictly routed to restricted /staff dashboard
+  useEffect(() => {
+    if (!authInitialized) return;
+    if (isStaffAdmin && !isAdmin && currentView === 'admin') {
+      setCurrentView('staff');
+      try {
+        window.history.replaceState({ step: 'staff', view: 'staff' }, '', '/staff');
+      } catch {
+        // Ignore
+      }
+    }
+  }, [authInitialized, isStaffAdmin, isAdmin, currentView]);
+
+  // Post-login role redirect waits for committed RBAC state so staff_admin lands straight on /staff
+  useEffect(() => {
+    if (!pendingRoleRedirect || !authInitialized || !user) return;
+    setPendingRoleRedirect(false);
+    if (isAdmin) {
+      handleNavigate('admin');
+    } else if (isStaffAdmin) {
+      handleNavigate('staff');
+    } else {
+      handleNavigate('home');
+    }
+  }, [pendingRoleRedirect, authInitialized, user, isAdmin, isStaffAdmin, handleNavigate]);
+
+  // If in Super Admin Panel View (strictly super_admin ONLY)
   if (currentView === 'admin' && authInitialized && isAdmin) {
     return (
       <ErrorBoundary
@@ -891,6 +937,23 @@ function AppContent() {
             }}
           />
         </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
+  // If in Restricted Staff Admin Dashboard (strictly active staff_admin only)
+  if (currentView === 'staff' && authInitialized && isStaffAdmin && !isAdmin) {
+    return (
+      <ErrorBoundary
+        scope="section"
+        name="Staff Admin Panel"
+        onGoHome={() => handleNavigate('home')}
+        onRetry={retryInitialLoad}
+      >
+        <Suspense fallback={<RouteLoadingFallback message="Loading Staff Panel..." />}>
+          <StaffAdminDashboard onBackToStore={() => handleNavigate('home')} />
+        </Suspense>
+        {mustForcePasswordChange && <ForcePasswordChangeModal />}
       </ErrorBoundary>
     );
   }
@@ -948,19 +1011,70 @@ function AppContent() {
               <div className="py-16 px-4 max-w-md mx-auto">
                 <div className="bg-white rounded-3xl border border-stone-200 shadow-sm p-6 sm:p-8 text-center space-y-4">
                   <h2 className="text-lg font-extrabold text-stone-900">
-                    Admin Access Required
+                    Super Admin Access Required
                   </h2>
                   <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
-                    Please sign in with your authorized MKR Academy administrator account to access the admin dashboard.
+                    {isStaffAdmin
+                      ? 'Staff Admin accounts do not have permission to access the Super Admin dashboard.'
+                      : 'Please sign in with your authorized MKR Academy administrator account to access the admin dashboard.'}
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                    {isStaffAdmin ? (
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('staff')}
+                        className="px-4 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Go to Staff Panel
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAuth('login')}
+                        className="px-4 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Sign In
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => handleOpenAuth('login')}
-                      className="px-4 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer"
+                      onClick={() => handleNavigate('home')}
+                      className="px-4 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold cursor-pointer"
                     >
-                      Sign In
+                      Back to Home
                     </button>
+                  </div>
+                </div>
+              </div>
+            ) : currentView === 'staff' && authInitialized && !isStaffAdmin ? (
+              <div className="py-16 px-4 max-w-md mx-auto">
+                <div className="bg-white rounded-3xl border border-stone-200 shadow-sm p-6 sm:p-8 text-center space-y-4">
+                  <h2 className="text-lg font-extrabold text-stone-900">
+                    Staff Admin Access Required
+                  </h2>
+                  <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
+                    {isAdmin
+                      ? 'You are signed in as Super Admin. Use Staff Management inside the Admin Panel to manage staff accounts.'
+                      : 'Please sign in with an active Staff Admin account to open this dashboard.'}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                    {isAdmin ? (
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('admin')}
+                        className="px-4 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Open Admin Panel
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAuth('login')}
+                        className="px-4 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Sign In
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleNavigate('home')}
@@ -1075,7 +1189,7 @@ function AppContent() {
                   } else if (selectedProduct) {
                     setCurrentView('product-details');
                   } else {
-                    handleNavigate('home');
+                    setPendingRoleRedirect(true);
                   }
                 }}
                 onOpenPolicy={handleOpenPolicy}
@@ -1166,6 +1280,9 @@ function AppContent() {
           <span>Press back again to exit MKR Academy</span>
         </div>
       )}
+
+      {/* Mandatory first-login password change for admin-created students & staff */}
+      {mustForcePasswordChange && <ForcePasswordChangeModal />}
     </div>
   );
 }

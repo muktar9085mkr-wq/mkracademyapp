@@ -16,7 +16,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db, ADMIN_EMAIL, testConnection } from '../firebase/config';
-import { UserProfile } from '../types';
+import { UserProfile, AppUserRole, StaffAccount } from '../types';
 import { recordUserSession } from '../services/sessionService';
 import { appLogger, withTimeout } from '../utils/appLogger';
 import {
@@ -29,7 +29,11 @@ import {
 interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
-  isAdmin: boolean;
+  staffProfile: StaffAccount | null;
+  userRole: AppUserRole;
+  isAdmin: boolean; // Strictly true ONLY for super_admin
+  isSuperAdmin: boolean;
+  isStaffAdmin: boolean;
   loading: boolean;
   authInitialized: boolean;
   authError: string | null;
@@ -41,6 +45,7 @@ interface AuthContextType {
   logout: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   updateProfileData: (data: Partial<UserProfile>) => Promise<void>;
+  clearStaffMustChangePassword: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -60,6 +65,8 @@ function buildFallbackProfile(firebaseUser: User, isUserAdmin: boolean): UserPro
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [staffProfile, setStaffProfile] = useState<StaffAccount | null>(null);
+  const [userRole, setUserRole] = useState<AppUserRole>('student');
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [authInitialized, setAuthInitialized] = useState<boolean>(false);
@@ -92,14 +99,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return false;
   }, []);
 
-  // Sync profile from Firestore with timeout + resilient local fallback
+  // Sync profile & authoritative RBAC role (super_admin | staff_admin | student)
   const syncProfile = useCallback(async (firebaseUser: User) => {
     const isEmailBootstrapAdmin =
       firebaseUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
 
     try {
-      const isUserAdmin = await checkIsAdmin(firebaseUser);
-      setIsAdmin(isUserAdmin);
+      const isUserSuperAdmin = await checkIsAdmin(firebaseUser);
+      setIsAdmin(isUserSuperAdmin);
+
+      let activeStaffDoc: StaffAccount | null = null;
+      if (!isUserSuperAdmin) {
+        try {
+          const staffSnap = await withTimeout(
+            getDoc(doc(db, 'staff_accounts', firebaseUser.uid)),
+            5000,
+            'Staff status lookup'
+          );
+          if (staffSnap.exists()) {
+            const candidate = staffSnap.data() as StaffAccount;
+            if (candidate.role === 'staff_admin' && candidate.active === true) {
+              activeStaffDoc = candidate;
+            }
+          }
+        } catch (staffErr) {
+          appLogger.authWarn('Staff account check skipped due to timeout or permissions', staffErr);
+        }
+      }
+
+      setStaffProfile(activeStaffDoc);
+      setUserRole(
+        isUserSuperAdmin
+          ? 'super_admin'
+          : activeStaffDoc
+          ? 'staff_admin'
+          : 'student'
+      );
 
       const userRef = doc(db, 'users', firebaseUser.uid);
       const userSnap = await withTimeout(getDoc(userRef), 6000, 'Profile fetch');
@@ -123,12 +158,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         setProfile(existing);
       } else {
-        const newProfile = buildFallbackProfile(firebaseUser, isUserAdmin);
+        const newProfile = buildFallbackProfile(firebaseUser, isUserSuperAdmin);
         setProfile(newProfile);
-        await withTimeout(setDoc(userRef, newProfile), 6000, 'Profile creation');
+        if (!activeStaffDoc) {
+          await withTimeout(setDoc(userRef, newProfile), 6000, 'Profile creation');
+        }
       }
 
-      if (isUserAdmin) {
+      if (isUserSuperAdmin) {
         try {
           await withTimeout(
             setDoc(
@@ -152,6 +189,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         uid: firebaseUser.uid
       });
       setIsAdmin((prev) => prev || isEmailBootstrapAdmin);
+      if (isEmailBootstrapAdmin) {
+        setUserRole('super_admin');
+      }
       setProfile((prev) => prev || buildFallbackProfile(firebaseUser, isEmailBootstrapAdmin));
     }
   }, [checkIsAdmin]);
@@ -231,6 +271,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
             } else {
               setProfile(null);
+              setStaffProfile(null);
+              setUserRole('student');
               setIsAdmin(false);
             }
 
@@ -404,6 +446,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setUser(null);
       setProfile(null);
+      setStaffProfile(null);
+      setUserRole('student');
       setIsAdmin(false);
     } finally {
       setLoading(false);
@@ -439,12 +483,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const clearStaffMustChangePassword = async () => {
+    if (!user) throw new Error('Not authenticated');
+    const now = new Date().toISOString();
+    await updateDoc(doc(db, 'staff_accounts', user.uid), {
+      mustChangePassword: false,
+      passwordChangedAt: now,
+      updatedAt: now
+    });
+    setStaffProfile((prev) =>
+      prev ? { ...prev, mustChangePassword: false, passwordChangedAt: now, updatedAt: now } : null
+    );
+  };
+
+  const isSuperAdmin = userRole === 'super_admin' || isAdmin;
+  const isStaffAdmin = userRole === 'staff_admin' && Boolean(staffProfile?.active);
+
   return (
     <AuthContext.Provider
       value={{
         user,
         profile,
-        isAdmin,
+        staffProfile,
+        userRole,
+        isAdmin: isSuperAdmin,
+        isSuperAdmin,
+        isStaffAdmin,
         loading,
         authInitialized,
         authError,
@@ -455,7 +519,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loginWithGoogle,
         logout,
         resetPassword,
-        updateProfileData
+        updateProfileData,
+        clearStaffMustChangePassword
       }}
     >
       {children}

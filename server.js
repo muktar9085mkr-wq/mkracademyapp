@@ -95,6 +95,7 @@ __export(config_exports, {
   db: () => db,
   firestoreDatabaseId: () => firestoreDatabaseId,
   handleFirestoreError: () => handleFirestoreError,
+  resolvedFirebaseConfig: () => resolvedFirebaseConfig,
   storage: () => storage,
   testConnection: () => testConnection
 });

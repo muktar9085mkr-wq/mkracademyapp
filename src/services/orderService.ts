@@ -286,7 +286,10 @@ export async function getUserPurchases(uid: string): Promise<Purchase[]> {
     const querySnapshot = await getDocs(q);
     const purchases: Purchase[] = [];
     querySnapshot.forEach((docSnap) => {
-      purchases.push(docSnap.data() as Purchase);
+      const data = docSnap.data() as Purchase;
+      if (data.entitlementStatus !== 'revoked') {
+        purchases.push(data);
+      }
     });
     return purchases.sort((a, b) => new Date(b.purchasedAt).getTime() - new Date(a.purchasedAt).getTime());
   } catch (error) {
@@ -318,7 +321,10 @@ export function subscribeToUserPurchases(
       (querySnapshot) => {
         const purchases: Purchase[] = [];
         querySnapshot.forEach((docSnap) => {
-          purchases.push(docSnap.data() as Purchase);
+          const data = docSnap.data() as Purchase;
+          if (data.entitlementStatus !== 'revoked') {
+            purchases.push(data);
+          }
         });
         purchases.sort((a, b) => new Date(b.purchasedAt).getTime() - new Date(a.purchasedAt).getTime());
         callback(purchases);

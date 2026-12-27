@@ -23,7 +23,10 @@ import {
   Unlock,
   RefreshCw,
   X,
-  ExternalLink
+  ExternalLink,
+  UserPlus,
+  KeyRound,
+  Ban
 } from 'lucide-react';
 import {
   UserManagementItem,
@@ -33,15 +36,24 @@ import {
   blockUserAdmin,
   restoreUserAccountAdmin
 } from '../../services/userService';
+import {
+  revokeManualPurchaseAdmin,
+  sendStudentPasswordResetAdmin
+} from '../../services/adminStudentService';
 import { useAuth } from '../../context/AuthContext';
 import { UserSession } from '../../services/sessionService';
 
 interface UserDirectoryManagerProps {
   sessions: UserSession[];
   onRefreshAll?: () => void;
+  onOpenCreateStudent?: () => void;
 }
 
-export const UserDirectoryManager: React.FC<UserDirectoryManagerProps> = ({ sessions, onRefreshAll }) => {
+export const UserDirectoryManager: React.FC<UserDirectoryManagerProps> = ({
+  sessions,
+  onRefreshAll,
+  onOpenCreateStudent
+}) => {
   const { user } = useAuth();
   const [users, setUsers] = useState<UserManagementItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -60,6 +72,9 @@ export const UserDirectoryManager: React.FC<UserDirectoryManagerProps> = ({ sess
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [revokingPurchaseId, setRevokingPurchaseId] = useState<string | null>(null);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [sendingReset, setSendingReset] = useState(false);
 
   const adminEmail = user?.email || 'muktar9085mkr@gmail.com';
 
@@ -98,6 +113,72 @@ export const UserDirectoryManager: React.FC<UserDirectoryManagerProps> = ({ sess
     } catch (err: any) {
       setStatusError(`Could not toggle verification: ${err.message || err}`);
       setTimeout(() => setStatusError(null), 6000);
+    }
+  };
+
+  // Handle Revoke Purchase Access (manual or active entitlement)
+  const handleRevokePurchase = async (purchaseId: string, productTitle: string, studentUid: string) => {
+    setStatusError(null);
+    setRevokingPurchaseId(purchaseId);
+    try {
+      await revokeManualPurchaseAdmin({
+        purchaseId,
+        productTitle,
+        studentUid,
+        adminEmail
+      });
+      const now = new Date().toISOString();
+      setUsers((prev) =>
+        prev.map((item) =>
+          item.uid === studentUid
+            ? {
+                ...item,
+                purchasedItems: item.purchasedItems.map((p) =>
+                  p.id === purchaseId
+                    ? { ...p, entitlementStatus: 'revoked', revokedAt: now, revokedBy: adminEmail }
+                    : p
+                )
+              }
+            : item
+        )
+      );
+      setSelectedUser((prev) =>
+        prev && prev.uid === studentUid
+          ? {
+              ...prev,
+              purchasedItems: prev.purchasedItems.map((p) =>
+                p.id === purchaseId
+                  ? { ...p, entitlementStatus: 'revoked', revokedAt: now, revokedBy: adminEmail }
+                  : p
+              )
+            }
+          : prev
+      );
+      setConfirmRevokeId(null);
+      setStatusFeedback(`Access revoked for "${productTitle}". Record retained for audit history.`);
+      setTimeout(() => setStatusFeedback(null), 5000);
+      onRefreshAll?.();
+    } catch (err: any) {
+      setStatusError(`Could not revoke access: ${err.message || err}`);
+      setTimeout(() => setStatusError(null), 6000);
+    } finally {
+      setRevokingPurchaseId(null);
+    }
+  };
+
+  // Handle secure Firebase password reset email
+  const handleSendPasswordReset = async (targetUser: UserManagementItem) => {
+    setStatusError(null);
+    setSendingReset(true);
+    try {
+      await sendStudentPasswordResetAdmin(targetUser.email, adminEmail);
+      setStatusFeedback(`Password reset link sent to ${targetUser.email}.`);
+      setTimeout(() => setStatusFeedback(null), 5000);
+    } catch (err: any) {
+      setStatusError(`Could not send password reset email: ${err.message || err}`);
+      setTimeout(() => setStatusError(null), 6000);
+    } finally {
+      setSendingReset(false);
     }
   };
 
@@ -176,14 +257,26 @@ export const UserDirectoryManager: React.FC<UserDirectoryManagerProps> = ({ sess
             </p>
           </div>
 
-          <button
-            onClick={loadUsers}
-            disabled={loading}
-            className="px-3.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold rounded-xl transition-colors flex items-center space-x-1.5 self-start sm:self-auto"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-red-600' : ''}`} />
-            <span>Sync Students</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+            {onOpenCreateStudent && (
+              <button
+                type="button"
+                onClick={onOpenCreateStudent}
+                className="px-3.5 py-2 bg-red-700 hover:bg-red-800 text-white text-xs font-bold rounded-xl transition-colors flex items-center space-x-1.5 cursor-pointer shadow-xs"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Create Student &amp; Assign</span>
+              </button>
+            )}
+            <button
+              onClick={loadUsers}
+              disabled={loading}
+              className="px-3.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold rounded-xl transition-colors flex items-center space-x-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-red-600' : ''}`} />
+              <span>Sync Students</span>
+            </button>
+          </div>
         </div>
 
         {/* User Stats Grid */}
@@ -478,6 +571,22 @@ export const UserDirectoryManager: React.FC<UserDirectoryManagerProps> = ({ sess
                   <span>{selectedUser.registrationDateFormatted}</span>
                 </div>
               </div>
+              {(selectedUser.createdByAdmin || selectedUser.mustChangePassword) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {selectedUser.createdByAdmin && (
+                    <span className="inline-flex items-center space-x-1 text-[10px] font-bold px-2.5 py-1 rounded-full bg-blue-50 text-blue-800 border border-blue-200">
+                      <UserPlus className="w-3 h-3" />
+                      <span>Admin-Created Account</span>
+                    </span>
+                  )}
+                  {selectedUser.mustChangePassword && (
+                    <span className="inline-flex items-center space-x-1 text-[10px] font-bold px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                      <KeyRound className="w-3 h-3" />
+                      <span>Password Change Pending</span>
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Purchased Study Materials */}
@@ -494,23 +603,75 @@ export const UserDirectoryManager: React.FC<UserDirectoryManagerProps> = ({ sess
                   No study materials purchased yet.
                 </div>
               ) : (
-                <div className="space-y-2 max-h-48 overflow-y-auto">
-                  {selectedUser.purchasedItems.map((pur) => (
-                    <div
-                      key={pur.id}
-                      className="p-3 bg-stone-50 rounded-xl border border-stone-200 flex items-center justify-between"
-                    >
-                      <div>
-                        <div className="font-extrabold text-stone-900">{pur.productTitle}</div>
-                        <div className="text-[10px] text-stone-400">
-                          Purchased: {new Date(pur.purchasedAt || pur.createdAt).toLocaleDateString('en-IN')}
+                <div className="space-y-2 max-h-56 overflow-y-auto">
+                  {selectedUser.purchasedItems.map((pur) => {
+                    const isRevoked = pur.entitlementStatus === 'revoked';
+                    const isManual = pur.approvalMethod === 'admin_manual';
+                    const isConfirming = confirmRevokeId === pur.id;
+                    return (
+                      <div
+                        key={pur.id}
+                        className="p-3 bg-stone-50 rounded-xl border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-extrabold text-stone-900 truncate">{pur.productTitle}</span>
+                            {isManual && (
+                              <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                Manual
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-stone-400">
+                            Assigned: {new Date(pur.purchasedAt || pur.createdAt).toLocaleDateString('en-IN')}
+                          </div>
+                        </div>
+                        <div className="flex items-center space-x-2 shrink-0">
+                          <span
+                            className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
+                              isRevoked
+                                ? 'text-rose-700 bg-rose-50 border border-rose-200'
+                                : 'text-emerald-800 bg-emerald-50'
+                            }`}
+                          >
+                            {pur.entitlementStatus || 'active'}
+                          </span>
+                          {!isRevoked && (
+                            isConfirming ? (
+                              <div className="flex items-center space-x-1">
+                                <button
+                                  type="button"
+                                  disabled={revokingPurchaseId === pur.id}
+                                  onClick={() => handleRevokePurchase(pur.id, pur.productTitle, selectedUser.uid)}
+                                  className="px-2 py-0.5 bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold rounded-lg cursor-pointer disabled:opacity-60"
+                                >
+                                  {revokingPurchaseId === pur.id ? 'Revoking...' : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={revokingPurchaseId === pur.id}
+                                  onClick={() => setConfirmRevokeId(null)}
+                                  className="px-2 py-0.5 bg-stone-200 hover:bg-stone-300 text-stone-700 text-[10px] font-bold rounded-lg cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRevokeId(pur.id)}
+                                className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold rounded-lg flex items-center space-x-1 cursor-pointer"
+                                title="Revoke access to this study material"
+                              >
+                                <Ban className="w-3 h-3" />
+                                <span>Revoke</span>
+                              </button>
+                            )
+                          )}
                         </div>
                       </div>
-                      <span className="text-[10px] font-black uppercase text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full">
-                        {pur.entitlementStatus || 'active'}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -548,14 +709,24 @@ export const UserDirectoryManager: React.FC<UserDirectoryManagerProps> = ({ sess
             </div>
 
             {/* Status Management Actions in Drawer */}
-            <div className="pt-4 border-t border-stone-100 flex items-center justify-between">
-              <div className="flex items-center space-x-2">
+            <div className="pt-4 border-t border-stone-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleToggleVerify(selectedUser)}
-                  className="px-3 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold rounded-xl text-xs transition-colors"
+                  className="px-3 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold rounded-xl text-xs transition-colors cursor-pointer"
                 >
                   {selectedUser.isAccountVerified ? 'Unverify Account' : 'Verify Account'}
+                </button>
+                <button
+                  type="button"
+                  disabled={sendingReset}
+                  onClick={() => handleSendPasswordReset(selectedUser)}
+                  className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-800 border border-red-200 font-bold rounded-xl text-xs flex items-center space-x-1 transition-colors cursor-pointer disabled:opacity-60"
+                  title="Send a secure Firebase password reset email to this student"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{sendingReset ? 'Sending...' : 'Reset Password Email'}</span>
                 </button>
               </div>
 

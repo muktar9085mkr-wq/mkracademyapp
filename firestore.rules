@@ -7,6 +7,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -15,56 +19,230 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    function isAdmin() {
+    // Super Admin: strictly isolated to the authorized Super Admin email or /admins/{uid}
+    function isSuperAdmin() {
       return isSignedIn() && (
         (request.auth.token.email == 'muktar9085mkr@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
-    // Admins collection: Protected from unauthorized inspection
-    match /admins/{uid} {
-      allow read, write: if isAdmin();
+    // Backwards-compatible alias for Super Admin checks
+    function isAdmin() {
+      return isSuperAdmin();
     }
 
-    // Users profile: PII protection, owner or admin only, no privilege self-escalation
+    // Active Staff Admin: must exist in /staff_accounts/{uid} with role == 'staff_admin' and active == true
+    function isActiveStaffAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/staff_accounts/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/staff_accounts/$(request.auth.uid)).data.role == 'staff_admin' &&
+        get(/databases/$(database)/documents/staff_accounts/$(request.auth.uid)).data.active == true;
+    }
+
+    function isValidStaffAccount(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'phoneNumber', 'role', 'active',
+          'mustChangePassword', 'createdByUid', 'createdByEmail',
+          'passwordChangedAt', 'removedAt', 'removedBy', 'createdAt', 'updatedAt'
+        ])
+        && !('password' in data)
+        && !('temporaryPassword' in data)
+        && !('passwordHash' in data)
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 20))
+        && data.role == 'staff_admin'
+        && data.active is bool
+        && (!('mustChangePassword' in data) || data.mustChangePassword is bool)
+        && (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() <= 128))
+        && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 150))
+        && (!('passwordChangedAt' in data) || (data.passwordChangedAt is string && data.passwordChangedAt.size() <= 64))
+        && (!('removedAt' in data) || (data.removedAt is string && data.removedAt.size() <= 64))
+        && (!('removedBy' in data) || (data.removedBy is string && data.removedBy.size() <= 150))
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidStaffActivityLog(data) {
+      return data.keys().hasAll(['id', 'staffUid', 'staffEmail', 'action', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'staffUid', 'staffEmail', 'staffName', 'action',
+          'studentUid', 'studentEmail', 'studentName',
+          'productIds', 'productTitles', 'amountPaise', 'paymentReference',
+          'remark', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.staffUid is string && data.staffUid == request.auth.uid && data.staffUid.size() <= 128
+        && data.staffEmail is string && data.staffEmail.size() <= 150
+        && (!('staffName' in data) || (data.staffName is string && data.staffName.size() <= 100))
+        && data.action in ['student_created', 'manual_purchase_granted', 'manual_purchase_revoked', 'whatsapp_shared']
+        && (!('studentUid' in data) || (data.studentUid is string && data.studentUid.size() <= 128))
+        && (!('studentEmail' in data) || (data.studentEmail is string && data.studentEmail.size() <= 150))
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 100))
+        && (!('productIds' in data) || (data.productIds is list && data.productIds.size() <= 50 && (data.productIds.size() == 0 || data.productIds[0] is string)))
+        && (!('productTitles' in data) || (data.productTitles is list && data.productTitles.size() <= 50 && (data.productTitles.size() == 0 || data.productTitles[0] is string)))
+        && (!('amountPaise' in data) || (data.amountPaise is number && data.amountPaise >= 0 && data.amountPaise <= 100000000))
+        && (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 128))
+        && (!('remark' in data) || (data.remark is string && data.remark.size() <= 500))
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64;
+    }
+
+    function isValidManualOrderCreate(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'productId', 'productTitleSnapshot',
+          'amountPaise', 'currency', 'status', 'approvalMethod',
+          'approvedByAdminUid', 'approvedByAdminEmail', 'approvedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'studentName', 'studentEmail', 'studentPhone',
+          'productId', 'productTitleSnapshot', 'amountPaise', 'currency',
+          'razorpayOrderId', 'razorpayPaymentId', 'status', 'approvalMethod',
+          'approvedByAdminUid', 'approvedByAdminEmail', 'approvedByRole',
+          'paymentReference', 'approvalRemark', 'approvedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 100))
+        && (!('studentEmail' in data) || (data.studentEmail is string && data.studentEmail.size() <= 150))
+        && (!('studentPhone' in data) || (data.studentPhone is string && data.studentPhone.size() <= 20))
+        && data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128
+        && data.productTitleSnapshot is string && data.productTitleSnapshot.size() <= 250
+        && data.amountPaise is number && data.amountPaise >= 0 && data.amountPaise <= 100000000
+        && data.currency is string && data.currency.size() <= 10
+        && data.status == 'manually_approved'
+        && data.approvalMethod == 'admin_manual'
+        && data.approvedByAdminUid == request.auth.uid
+        && data.approvedByAdminEmail is string && data.approvedByAdminEmail.size() <= 150
+        && (!('approvedByRole' in data) || (isSuperAdmin() && data.approvedByRole == 'super_admin') || (!isSuperAdmin() && data.approvedByRole == 'staff_admin'))
+        && (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 128))
+        && (!('approvalRemark' in data) || (data.approvalRemark is string && data.approvalRemark.size() <= 500))
+        && (!('razorpayOrderId' in data) || (data.razorpayOrderId is string && data.razorpayOrderId.size() <= 128))
+        && (!('razorpayPaymentId' in data) || (data.razorpayPaymentId is string && data.razorpayPaymentId.size() <= 128))
+        && data.approvedAt is string && data.approvedAt.size() <= 64
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidManualPurchaseCreate(data, purchaseId) {
+      return isValidId(purchaseId)
+        && data.id == purchaseId
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128
+        && data.orderId is string && data.orderId.size() > 0 && data.orderId.size() <= 128
+        && data.entitlementStatus == 'active'
+        && data.paymentStatus == 'PAID'
+        && data.approvalMethod == 'admin_manual'
+        && data.approvedByAdminUid == request.auth.uid
+        && data.approvedByAdminEmail is string && data.approvedByAdminEmail.size() <= 150
+        && (!('approvedByRole' in data) || data.approvedByRole == 'staff_admin')
+        && (!('amountPaise' in data) || (data.amountPaise is number && data.amountPaise >= 0 && data.amountPaise <= 100000000))
+        && (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 128))
+        && (!('approvalRemark' in data) || (data.approvalRemark is string && data.approvalRemark.size() <= 500))
+        && !('password' in data)
+        && !('temporaryPassword' in data);
+    }
+
+    // Super Admins collection: Exclusively Super Admin (staff CANNOT read or write)
+    match /admins/{uid} {
+      allow read, write: if isSuperAdmin();
+    }
+
+    // Staff Admin accounts: Created/managed/deleted exclusively by Super Admin.
+    // Individual staff can only GET their own status doc and clear mustChangePassword.
+    match /staff_accounts/{staffUid} {
+      allow get: if isValidId(staffUid) && (isSuperAdmin() || isOwner(staffUid));
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && isValidId(staffUid)
+        && request.resource.data.uid == staffUid
+        && isValidStaffAccount(request.resource.data);
+      allow update: if isValidId(staffUid)
+        && isValidStaffAccount(request.resource.data)
+        && (
+          (isSuperAdmin() && request.resource.data.uid == resource.data.uid && request.resource.data.createdAt == resource.data.createdAt) ||
+          (isOwner(staffUid)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword', 'passwordChangedAt', 'updatedAt'])
+            && request.resource.data.mustChangePassword == false
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.active == resource.data.active
+            && request.resource.data.uid == resource.data.uid)
+        );
+      allow delete: if isSuperAdmin() && isValidId(staffUid);
+    }
+
+    // Staff Activity Logs: Append-only immutable trail.
+    // Super Admin reads all; active staff can only read their own logs and create logs under their own UID.
+    match /staff_activity_logs/{logId} {
+      allow get: if isValidId(logId) && (isSuperAdmin() || (isActiveStaffAdmin() && resource.data.staffUid == request.auth.uid));
+      allow list: if isSuperAdmin() || (isActiveStaffAdmin() && resource.data.staffUid == request.auth.uid);
+      allow create: if isValidId(logId)
+        && (isSuperAdmin() || isActiveStaffAdmin())
+        && request.resource.data.id == logId
+        && isValidStaffActivityLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // Users profile: PII protection, owner, Super Admin, or active Staff Admin (read-only lookup by Gmail).
+    // Staff CANNOT update roles, suspend, block, or delete any user account.
     match /users/{uid} {
-      allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin() || isActiveStaffAdmin());
+      allow list: if isSuperAdmin() || isActiveStaffAdmin();
       allow create: if isSignedIn() && request.auth.uid == uid &&
         (!('role' in request.resource.data) || request.resource.data.role == 'student') &&
         (!('isAdmin' in request.resource.data) || request.resource.data.isAdmin == false);
       allow update: if isSignedIn() && (
-        isAdmin() ||
+        isSuperAdmin() ||
         (request.auth.uid == uid &&
          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'isAdmin', 'uid', 'status', 'isVerified', 'suspendedReason', 'blockedReason']))
       );
-      allow delete: if isAdmin();
+      allow delete: if isSuperAdmin();
     }
 
-    // Products catalog: Publicly readable for all educational materials; write restricted to Admin
+    // Products catalog: Publicly readable for all educational materials; write restricted to Super Admin
     match /products/{productId} {
       allow read: if true;
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if isSuperAdmin();
     }
 
-    // Free Notes catalog: Publicly readable for all educational materials; write restricted to Admin
+    // Free Notes catalog: Publicly readable for all educational materials; write restricted to Super Admin
     match /freeNotes/{freeNoteId} {
       allow read: if true;
-      allow create, update, delete: if isAdmin();
+      allow create, update, delete: if isSuperAdmin();
     }
 
-    // Orders collection: Students can only read/list their own orders; Admins can read/manage all
+    // Orders collection:
+    // - Students can read/list their own orders & create pending orders / verify Razorpay orders.
+    // - Active Staff Admin can ONLY read/list their OWN manual orders and CREATE manually_approved orders (never Razorpay).
+    // - Super Admin can read/manage all orders.
     match /orders/{orderId} {
-      allow get: if isSignedIn() && (resource == null || resource.data.uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() &&
-        orderId.size() > 0 && orderId.size() <= 128 &&
-        request.resource.data.uid == request.auth.uid &&
-        request.resource.data.status == 'pending' &&
-        request.resource.data.productId is string && request.resource.data.productId.size() > 0 &&
-        request.resource.data.amountPaise is number && request.resource.data.amountPaise > 0;
-      allow update: if isAdmin() || (
+      allow get: if isSignedIn() && (
+        resource == null ||
+        resource.data.uid == request.auth.uid ||
+        isSuperAdmin() ||
+        (isActiveStaffAdmin() && resource.data.approvalMethod == 'admin_manual' && resource.data.approvedByAdminUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        isSuperAdmin() ||
+        (isActiveStaffAdmin() && resource.data.approvalMethod == 'admin_manual' && resource.data.approvedByAdminUid == request.auth.uid)
+      );
+      allow create: if isSignedIn() && isValidId(orderId) && (
+        (
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.status == 'pending' &&
+          request.resource.data.productId is string && request.resource.data.productId.size() > 0 &&
+          request.resource.data.amountPaise is number && request.resource.data.amountPaise > 0
+        ) ||
+        (
+          (isSuperAdmin() || isActiveStaffAdmin()) &&
+          request.resource.data.id == orderId &&
+          isValidManualOrderCreate(request.resource.data)
+        )
+      );
+      allow update: if isSuperAdmin() || (
         isSignedIn() &&
         resource.data.uid == request.auth.uid &&
         request.resource.data.uid == request.auth.uid &&
@@ -101,73 +279,83 @@ service cloud.firestore {
           )
         )
       );
-      allow delete: if isAdmin();
+      allow delete: if isSuperAdmin();
     }
 
-    // Archived Orders: Long-term financial audit records for failed orders cleared after 30 days
+    // Archived Orders: Super Admin only
     match /archived_orders/{orderId} {
-      allow read, write: if isAdmin();
+      allow read, write: if isSuperAdmin();
     }
 
     // Purchases entitlements:
-    // Students can read/list their own purchases (and check existence of pur_{uid}_{productId} before creation).
-    // Purchase creation requires either Admin approval OR a verified 'paid' or 'manually_approved' order in database.
+    // - Students can read/list their own purchases and create purchases backed by verified paid orders.
+    // - Active Staff Admin can read/list to check duplicate ownership, create admin_manual entitlements,
+    //   and revoke ONLY their own admin_manual entitlements.
+    // - Super Admin can read/write/delete all.
     match /purchases/{purchaseId} {
-      allow get: if isSignedIn() && (resource == null || resource.data.uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create: if isAdmin() || (
-        isSignedIn() &&
-        purchaseId.size() > 0 && purchaseId.size() <= 128 && purchaseId.matches('^[a-zA-Z0-9_\\-]+$') &&
-        request.resource.data.uid == request.auth.uid &&
-        request.resource.data.id == purchaseId &&
-        request.resource.data.productId is string && request.resource.data.productId.size() > 0 &&
-        request.resource.data.orderId is string && request.resource.data.orderId.size() > 0 &&
-        request.resource.data.entitlementStatus == 'active' &&
-        request.resource.data.paymentStatus == 'PAID' &&
-        request.resource.data.razorpayPaymentId is string && request.resource.data.razorpayPaymentId.size() >= 8 &&
-        request.resource.data.razorpayOrderId is string && request.resource.data.razorpayOrderId.size() >= 8 &&
-        exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId)) &&
-        get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.status in ['paid', 'manually_approved'] &&
-        get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.uid == request.auth.uid &&
-        get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.productId == request.resource.data.productId &&
-        get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.razorpayPaymentId == request.resource.data.razorpayPaymentId &&
-        get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.razorpayOrderId == request.resource.data.razorpayOrderId
+      allow get: if isSignedIn() && (resource == null || resource.data.uid == request.auth.uid || isSuperAdmin() || isActiveStaffAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isSuperAdmin() || isActiveStaffAdmin());
+      allow create: if isSuperAdmin() ||
+        (isActiveStaffAdmin() && isValidManualPurchaseCreate(request.resource.data, purchaseId)) ||
+        (
+          isSignedIn() &&
+          isValidId(purchaseId) &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.id == purchaseId &&
+          request.resource.data.productId is string && request.resource.data.productId.size() > 0 &&
+          request.resource.data.orderId is string && request.resource.data.orderId.size() > 0 &&
+          request.resource.data.entitlementStatus == 'active' &&
+          request.resource.data.paymentStatus == 'PAID' &&
+          request.resource.data.razorpayPaymentId is string && request.resource.data.razorpayPaymentId.size() >= 8 &&
+          request.resource.data.razorpayOrderId is string && request.resource.data.razorpayOrderId.size() >= 8 &&
+          exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId)) &&
+          get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.status in ['paid', 'manually_approved'] &&
+          get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.uid == request.auth.uid &&
+          get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.productId == request.resource.data.productId &&
+          get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.razorpayPaymentId == request.resource.data.razorpayPaymentId &&
+          get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.razorpayOrderId == request.resource.data.razorpayOrderId
+        );
+      allow update: if isSuperAdmin() || (
+        isActiveStaffAdmin() &&
+        resource.data.approvalMethod == 'admin_manual' &&
+        resource.data.approvedByAdminUid == request.auth.uid &&
+        request.resource.data.entitlementStatus == 'revoked' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['entitlementStatus', 'revokedAt', 'revokedBy', 'revokeReason'])
       );
-      allow update, delete: if isAdmin();
+      allow delete: if isSuperAdmin();
     }
 
-    // Public app settings (banners, social links, contact info)
+    // Public app settings (banners, social links, contact info): write strictly Super Admin
     match /appSettings/public {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isSuperAdmin();
     }
 
-    // Homepage Promotional Banners (16:9 dynamic slider)
+    // Homepage Promotional Banners (16:9 dynamic slider): write strictly Super Admin
     match /homepage_banners/{bannerId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isSuperAdmin();
     }
 
-    // Admin Activity Logs: Immutable, append-only forensic audit trail
-    // Admin can read and create; NO ONE (not even admin) can update or delete!
+    // Admin Activity Logs: Immutable, append-only forensic audit trail (Super Admin only)
     match /admin_activity_logs/{logId} {
-      allow read, create: if isAdmin();
+      allow read, create: if isSuperAdmin();
       allow update, delete: if false;
     }
 
     // User Sessions: Device and active session tracking
     match /user_sessions/{sessionId} {
-      allow get: if isSignedIn() && (resource == null || resource.data.uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (resource == null || resource.data.uid == request.auth.uid || isSuperAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isSuperAdmin());
       allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
-      allow update: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
-      allow delete: if isAdmin();
+      allow update: if isSuperAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow delete: if isSuperAdmin();
     }
 
     // Download Events: Idempotent student PDF download tracking and analytics
     match /download_events/{eventId} {
-      allow get: if isSignedIn() && (resource == null || resource.data.userId == request.auth.uid || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isSignedIn() && (resource == null || resource.data.userId == request.auth.uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
       allow update, delete: if false;
     }
@@ -191,17 +379,17 @@ service cloud.firestore {
         && data.updatedAt is string;
     }
 
-    // Homepage Media Carousel items (Google Drive & YouTube): Active items public, write restricted to Admin
+    // Homepage Media Carousel items (Google Drive & YouTube): Active items public, write restricted to Super Admin
     match /homepage_media/{mediaId} {
-      allow read: if resource.data.isActive == true || isAdmin();
-      allow create, update: if isAdmin() && mediaId.size() <= 128 && isValidHomepageMedia(request.resource.data);
-      allow delete: if isAdmin();
+      allow read: if resource.data.isActive == true || isSuperAdmin();
+      allow create, update: if isSuperAdmin() && mediaId.size() <= 128 && isValidHomepageMedia(request.resource.data);
+      allow delete: if isSuperAdmin();
     }
 
-    // Cached YouTube latest uploads feed: Publicly readable cache, write restricted to Admin
+    // Cached YouTube latest uploads feed: Publicly readable cache, write restricted to Super Admin
     match /youtube_feed_cache/{cacheId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isSuperAdmin();
     }
 
     function isValidRazorpayVerificationLog(data) {
@@ -223,7 +411,7 @@ service cloud.firestore {
           'keyMode', 'keySecretLength', 'payloadFormat', 'alreadyProcessed',
           'createdAt'
         ])
-        && data.logId is string && data.logId.size() > 0 && data.logId.size() <= 128 && data.logId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(data.logId)
         && data.uid is string && data.uid == request.auth.uid && data.uid.size() > 0 && data.uid.size() <= 128
         && data.userEmail is string && data.userEmail.size() <= 150
         && data.attemptType in ['checkout_verify', 'webhook_verify']
@@ -248,13 +436,11 @@ service cloud.firestore {
         && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64;
     }
 
-    // Razorpay Signature Verification Diagnostic Logs:
-    // Appended during authenticated verification attempts under caller UID;
-    // ONLY administrators can inspect logs (prevents HMAC signature oracle abuse).
+    // Razorpay Signature Verification Diagnostic Logs: Super Admin read only
     match /razorpay_verification_logs/{logId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isSuperAdmin();
       allow create: if isSignedIn()
-        && logId.size() > 0 && logId.size() <= 128 && logId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(logId)
         && request.resource.data.logId == logId
         && request.resource.data.uid == request.auth.uid
         && isValidRazorpayVerificationLog(request.resource.data);
@@ -262,4 +448,3 @@ service cloud.firestore {
     }
   }
 }
-

@@ -82,10 +82,12 @@
         "archivedAt": { "type": "string" },
         "archiveReason": { "type": "string" },
         "lastVerifiedWithRazorpayAt": { "type": "string" },
-        "approvedByAdminEmail": { "type": "string" },
-        "approvedByAdminUid": { "type": "string" },
+        "approvedByAdminEmail": { "type": "string", "maxLength": 150 },
+        "approvedByAdminUid": { "type": "string", "maxLength": 128 },
+        "approvedByRole": { "type": "string", "enum": ["super_admin", "staff_admin"] },
+        "paymentReference": { "type": "string", "maxLength": 128 },
         "approvedAt": { "type": "string" },
-        "approvalRemark": { "type": "string" },
+        "approvalRemark": { "type": "string", "maxLength": 500 },
         "approvalMethod": { "type": "string", "enum": ["razorpay_automatic", "admin_manual"] },
         "updatedAt": { "type": "string" }
       },
@@ -109,6 +111,11 @@
         "pdfList": { "type": "array" },
         "entitlementStatus": { "type": "string", "enum": ["active", "revoked"] },
         "approvalMethod": { "type": "string", "enum": ["razorpay_automatic", "admin_manual"] },
+        "approvedByAdminUid": { "type": "string", "maxLength": 128 },
+        "approvedByAdminEmail": { "type": "string", "maxLength": 150 },
+        "approvedByRole": { "type": "string", "enum": ["super_admin", "staff_admin"] },
+        "amountPaise": { "type": "number" },
+        "paymentReference": { "type": "string", "maxLength": 128 },
         "purchasedAt": { "type": "string" },
         "createdAt": { "type": "string" }
       },
@@ -298,6 +305,50 @@
         "signaturesMatch",
         "createdAt"
       ]
+    },
+    "StaffAccount": {
+      "title": "StaffAccount",
+      "description": "Limited staff admin account managed exclusively by Super Admin (no passwords stored)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 150 },
+        "phoneNumber": { "type": "string", "maxLength": 20 },
+        "role": { "type": "string", "enum": ["staff_admin"] },
+        "active": { "type": "boolean" },
+        "mustChangePassword": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 150 },
+        "passwordChangedAt": { "type": "string", "maxLength": 64 },
+        "removedAt": { "type": "string", "maxLength": 64 },
+        "removedBy": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "displayName", "email", "role", "active", "createdAt", "updatedAt"]
+    },
+    "StaffActivityLog": {
+      "title": "StaffActivityLog",
+      "description": "Immutable append-only activity log for staff admin operations",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffUid": { "type": "string", "maxLength": 128 },
+        "staffEmail": { "type": "string", "maxLength": 150 },
+        "staffName": { "type": "string", "maxLength": 100 },
+        "action": { "type": "string", "enum": ["student_created", "manual_purchase_granted", "manual_purchase_revoked", "whatsapp_shared"] },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentEmail": { "type": "string", "maxLength": 150 },
+        "studentName": { "type": "string", "maxLength": 100 },
+        "productIds": { "type": "array" },
+        "productTitles": { "type": "array" },
+        "amountPaise": { "type": "number" },
+        "paymentReference": { "type": "string", "maxLength": 128 },
+        "remark": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "staffUid", "staffEmail", "action", "createdAt"]
     }
   },
   "firestore": {
@@ -360,6 +411,14 @@
     "/razorpay_verification_logs/{logId}": {
       "schema": "RazorpayVerificationLog",
       "description": "Immutable server-side diagnostic logs of Razorpay signature verification attempts, readable only by administrators"
+    },
+    "/staff_accounts/{staffUid}": {
+      "schema": "StaffAccount",
+      "description": "Limited staff admin accounts managed solely by Super Admin"
+    },
+    "/staff_activity_logs/{logId}": {
+      "schema": "StaffActivityLog",
+      "description": "Immutable append-only activity logs for staff admin actions"
     }
   }
 }
