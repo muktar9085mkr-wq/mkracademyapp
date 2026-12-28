@@ -46,7 +46,7 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
   onOpenAuth,
   settings
 }) => {
-  const { user, profile, updateProfileData, logout, isAdmin } = useAuth();
+  const { user, profile, updateProfileData, logout, isAdmin, isStaffAdmin } = useAuth();
   const examTitle = getEffectiveExamTitle(settings);
   const [activeTab, setActiveTab] = useState<'profile' | 'purchases' | 'subjects' | 'policies'>('profile');
   const [displayName, setDisplayName] = useState('');
@@ -211,6 +211,16 @@ export const StudentProfileView: React.FC<StudentProfileViewProps> = ({
                 className="flex-1 sm:flex-none py-2 px-3.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold transition-colors cursor-pointer"
               >
                 Admin Panel
+              </button>
+            )}
+            {isStaffAdmin && !isAdmin && (
+              <button
+                type="button"
+                onClick={() => onNavigate?.('staff')}
+                className="flex-1 sm:flex-none py-2 px-3.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold flex items-center justify-center space-x-1.5 transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Staff Panel</span>
               </button>
             )}
             <button

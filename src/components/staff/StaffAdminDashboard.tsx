@@ -268,21 +268,22 @@ export const StaffAdminDashboard: React.FC<StaffAdminDashboardProps> = ({ onBack
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-2 shrink-0">
             <button
               type="button"
               onClick={onBackToStore}
-              className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold flex items-center space-x-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              aria-label="Switch to Store"
             >
-              <Store className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Store</span>
+              <Store className="w-3.5 h-3.5 shrink-0" />
+              <span>Store</span>
             </button>
             <button
               type="button"
               onClick={() => logout()}
-              className="px-3 py-1.5 rounded-xl bg-stone-900/40 hover:bg-stone-900/60 text-white text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl bg-stone-900/40 hover:bg-stone-900/60 text-white text-xs font-bold flex items-center space-x-1.5 whitespace-nowrap cursor-pointer transition-colors"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
               <span>Logout</span>
             </button>
           </div>

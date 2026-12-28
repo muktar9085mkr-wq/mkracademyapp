@@ -49,7 +49,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onExecuteSearch,
   settings
 }) => {
-  const { user, profile, isAdmin } = useAuth();
+  const { user, profile, isAdmin, isStaffAdmin } = useAuth();
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [mobileLogoError, setMobileLogoError] = useState(false);
 
@@ -238,6 +238,22 @@ export const Navbar: React.FC<NavbarProps> = ({
               </button>
             )}
 
+            {/* Staff Panel Switcher (active staff_admin only) */}
+            {isStaffAdmin && !isAdmin && (
+              <button
+                type="button"
+                onClick={() => onNavigate('staff')}
+                className={`flex items-center space-x-1 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  currentView === 'staff'
+                    ? 'bg-stone-900 text-white'
+                    : 'bg-red-100 text-red-800 hover:bg-red-200'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>Staff Panel</span>
+              </button>
+            )}
+
             {/* Profile & Account Controls (Header) */}
             <div className="flex items-center space-x-2">
               {user ? (
@@ -349,8 +365,19 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </div>
 
-        {/* Right: Search Icon */}
-        <div className="flex items-center shrink-0">
+        {/* Right: Quick Staff Panel Switcher (staff only) + Search Icon */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isStaffAdmin && !isAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigate('staff')}
+              aria-label="Open Staff Panel"
+              className="px-2 py-1 rounded-lg bg-white text-red-800 hover:bg-red-50 active:bg-red-100 text-[11px] font-extrabold flex items-center gap-1 shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Staff</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setMobileSearchOpen(!mobileSearchOpen)}

@@ -23,7 +23,8 @@ import {
   MessageCircle,
   CheckCircle2,
   Megaphone,
-  ExternalLink
+  ExternalLink,
+  ShieldCheck
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { AppPublicSettings } from '../../types';
@@ -94,7 +95,7 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
   onOpenAuth,
   onOpenPolicy
 }) => {
-  const { user, profile, logout } = useAuth();
+  const { user, profile, logout, isAdmin, isStaffAdmin } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletionInitiated, setDeletionInitiated] = useState(false);
@@ -245,6 +246,21 @@ export const ThreeDotMenu: React.FC<ThreeDotMenuProps> = ({
     badge?: string | number;
     tone?: 'default' | 'emerald' | 'danger' | 'neutral';
   }> = [
+    ...(isStaffAdmin && !isAdmin
+      ? [
+          {
+            id: 'staff-panel',
+            label: 'Staff Panel',
+            description: 'Switch back to Staff Admin Dashboard.',
+            icon: ShieldCheck,
+            active: currentView === 'staff',
+            onClick: () => {
+              closeMenu();
+              onNavigate('staff');
+            }
+          }
+        ]
+      : []),
     {
       id: 'my-profile',
       label: 'My Profile',
