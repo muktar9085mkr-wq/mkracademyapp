@@ -24,6 +24,11 @@ import {
   validateAndFormatMediaOpenUrl
 } from '../../services/mediaService';
 import { getEffectiveExamTitle } from '../../services/settingsService';
+import {
+  isAndroidWebViewApp,
+  openExternalDriveInAndroid,
+  openExternalUrlInAndroid
+} from '../../services/androidBridge';
 
 interface MobileMediaCarouselProps {
   onNavigate?: (view: string, filterParam?: any) => void;
@@ -253,6 +258,16 @@ export const MobileMediaCarousel: React.FC<MobileMediaCarouselProps> = ({ onNavi
       e.preventDefault();
       setLinkWarning(validation.reason || 'This study resource link is currently unavailable.');
       window.setTimeout(() => setLinkWarning(null), 4000);
+      return;
+    }
+
+    if (isAndroidWebViewApp()) {
+      e.preventDefault();
+      if (slide.contentType === 'google_drive') {
+        openExternalDriveInAndroid(slide.contentUrl || validation.url);
+      } else {
+        openExternalUrlInAndroid(validation.url);
+      }
     }
   };
 

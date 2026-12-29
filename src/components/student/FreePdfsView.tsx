@@ -24,7 +24,9 @@ import {
   storePendingDownload,
   triggerFileDownload,
   recordDownloadEvent,
-  isAndroidWebViewApp
+  isAndroidWebViewApp,
+  getDriveFileId,
+  openExternalDriveInAndroid
 } from '../../services/downloadService';
 import {
   FREE_PDF_ORDERED_SUBJECT_IDS,
@@ -184,9 +186,9 @@ export const FreePdfsView: React.FC<FreePdfsViewProps> = ({
 
   const getPreviewEmbedUrl = (url?: string): string | null => {
     if (!url) return null;
-    const match = url.match(/\/d\/([a-zA-Z0-9_-]+)/) || url.match(/id=([a-zA-Z0-9_-]+)/);
-    if (match && match[1]) {
-      return `https://drive.google.com/file/d/${match[1]}/preview`;
+    const fileId = getDriveFileId(url);
+    if (fileId) {
+      return `https://drive.google.com/file/d/${fileId}/preview`;
     }
     return url;
   };
@@ -305,16 +307,33 @@ export const FreePdfsView: React.FC<FreePdfsViewProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 bg-stone-950 p-3 sm:p-6 flex justify-center">
+        <div className="flex-1 bg-stone-950 p-3 sm:p-6 flex flex-col items-center gap-3">
           {embedUrl ? (
-            <div className="w-full max-w-6xl min-h-[70vh] flex flex-col rounded-2xl overflow-hidden border border-stone-800 bg-stone-900 shadow-2xl">
-              <iframe
-                src={embedUrl}
-                title={previewPdf.title}
-                className="w-full h-full flex-1 min-h-[70vh] border-0 bg-white"
-                allow="autoplay"
-              />
-            </div>
+            <>
+              {isAndroidApp && previewPdf.driveFileLink && (
+                <div className="w-full max-w-6xl bg-stone-900 border border-stone-800 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-stone-300">
+                  <span>
+                    PDF blank or asking for permission? Open it directly in Google Drive or your browser.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openExternalDriveInAndroid(previewPdf.driveFileLink)}
+                    className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white font-bold shrink-0 whitespace-nowrap cursor-pointer flex items-center gap-1"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open PDF</span>
+                  </button>
+                </div>
+              )}
+              <div className="w-full max-w-6xl min-h-[70vh] flex flex-col rounded-2xl overflow-hidden border border-stone-800 bg-stone-900 shadow-2xl">
+                <iframe
+                  src={embedUrl}
+                  title={previewPdf.title}
+                  className="w-full h-full flex-1 min-h-[70vh] border-0 bg-white"
+                  allow="autoplay"
+                />
+              </div>
+            </>
           ) : (
             <div className="bg-white text-stone-900 rounded-2xl max-w-md w-full p-8 shadow-xl text-center space-y-4 my-auto border border-stone-200">
               <div className="w-14 h-14 rounded-2xl bg-red-50 text-red-700 flex items-center justify-center mx-auto">

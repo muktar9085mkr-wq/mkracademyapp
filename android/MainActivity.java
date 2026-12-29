@@ -1,7 +1,10 @@
 package com.mkr.academy;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -9,7 +12,13 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -20,6 +29,8 @@ import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.credentials.ClearCredentialStateRequest;
 import androidx.credentials.Credential;
 import androidx.credentials.CredentialManager;
@@ -43,24 +54,64 @@ import org.json.JSONObject;
 import java.net.URISyntaxException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * MKR Academy - Production Java Android WebView Activity
  *
- * Includes full support for:
+ * Full native support for:
  * 1. Native Android Credential Manager Google Sign-In + Firebase Auth synchronization
- * 2. External Google Drive PDF opening via ACTION_VIEW (Drive App -> Chrome/Browser fallback)
- * 3. Razorpay UPI Intent payments (Google Pay, PhonePe, Paytm, BHIM)
+ * 2. Reliable Google Drive PDF preview, view, redirect, and download handling
+ *    (Drive app -> Chrome -> Default browser fallback; DownloadManager for direct PDFs)
+ * 3. target="_blank" and window.open() handling via WebChromeClient.onCreateWindow
+ * 4. External social & communication app routing (WhatsApp, Instagram, Telegram, YouTube, Facebook)
+ *    with automatic browser fallback when the native app is not installed
+ * 5. Razorpay Checkout & UPI Intent payments (Google Pay, PhonePe, Paytm, BHIM)
+ * 6. CookieManager & third-party cookie persistence across app close/reopen
  */
 public class MainActivity extends AppCompatActivity {
 
+    private static final int REQUEST_STORAGE_PERMISSION = 1001;
+
     private static final String GOOGLE_DRIVE_PACKAGE = "com.google.android.apps.docs";
+    private static final String GOOGLE_DOCS_PACKAGE = "com.google.android.apps.docs.editors.docs";
     private static final String CHROME_PACKAGE = "com.android.chrome";
+
+    private static final String[] WHATSAPP_PACKAGES = {"com.whatsapp", "com.whatsapp.w4b"};
+    private static final String[] INSTAGRAM_PACKAGES = {"com.instagram.android"};
+    private static final String[] TELEGRAM_PACKAGES = {"org.telegram.messenger", "org.telegram.messenger.web"};
+    private static final String[] YOUTUBE_PACKAGES = {"com.google.android.youtube"};
+    private static final String[] FACEBOOK_PACKAGES = {"com.facebook.katana", "com.facebook.lite"};
+
+    private static final Pattern DRIVE_FILE_ID_PATTERN = Pattern.compile(
+        "(?:/file/d/|/document/d/|/spreadsheets/d/|/presentation/d/|/d/|[?&]id=)([a-zA-Z0-9_-]{10,})"
+    );
 
     private WebView webView;
     private CredentialManager credentialManager;
     private final ExecutorService authExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final String websiteUrl = "https://ais-dev-thkxnkewcmofcvdrlseylg-476803681048.asia-southeast1.run.app";
+
+    private PendingDownload pendingDownload = null;
+
+    private static class PendingDownload {
+        final String url;
+        final String userAgent;
+        final String contentDisposition;
+        final String mimeType;
+        final String customFileName;
+
+        PendingDownload(String url, String userAgent, String contentDisposition, String mimeType, String customFileName) {
+            this.url = url;
+            this.userAgent = userAgent;
+            this.contentDisposition = contentDisposition;
+            this.mimeType = mimeType;
+            this.customFileName = customFileName;
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -71,16 +122,40 @@ public class MainActivity extends AppCompatActivity {
         credentialManager = CredentialManager.create(this);
         webView = findViewById(R.id.webView);
 
+        setupCookies();
         setupWebSettings();
         setupJavascriptBridge();
         setupWebViewClient();
+        setupChromeClient();
         setupDownloadListener();
         setupBackNavigation();
 
         if (savedInstanceState == null) {
-            webView.loadUrl(websiteUrl);
+            String initialIntentUrl = getIntent() != null ? getIntent().getDataString() : null;
+            if (initialIntentUrl != null && !initialIntentUrl.trim().isEmpty() && isTrustedOrigin(initialIntentUrl)) {
+                webView.loadUrl(initialIntentUrl);
+            } else {
+                webView.loadUrl(websiteUrl);
+            }
         } else {
             webView.restoreState(savedInstanceState);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String deepLinkUrl = intent != null ? intent.getDataString() : null;
+        if (deepLinkUrl != null && !deepLinkUrl.trim().isEmpty() && isTrustedOrigin(deepLinkUrl) && webView != null) {
+            webView.loadUrl(deepLinkUrl);
+        }
+    }
+
+    private void setupCookies() {
+        CookieManager cookieManager = CookieManager.getInstance();
+        cookieManager.setAcceptCookie(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            cookieManager.setAcceptThirdPartyCookies(webView, true);
         }
     }
 
@@ -99,10 +174,16 @@ public class MainActivity extends AppCompatActivity {
         settings.setDisplayZoomControls(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+
+        // CRITICAL FOR target="_blank" AND window.open()
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(true);
 
         String defaultUserAgent = settings.getUserAgentString();
-        settings.setUserAgentString(defaultUserAgent + " MKRAcademyApp/1.0");
+        if (defaultUserAgent != null && !defaultUserAgent.contains("MKRAcademyApp")) {
+            settings.setUserAgentString(defaultUserAgent + " MKRAcademyApp/1.0");
+        }
     }
 
     @SuppressLint("JavascriptInterface")
@@ -135,6 +216,11 @@ public class MainActivity extends AppCompatActivity {
     public class MkrAndroidBridge {
         @JavascriptInterface
         public boolean isAndroidApp() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean canHandleDownloads() {
             return true;
         }
 
@@ -193,7 +279,55 @@ public class MainActivity extends AppCompatActivity {
                     ).show();
                     return;
                 }
-                openExternalDriveOrBrowser(url);
+                handlePdfOrDriveUrl(url, false);
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean openExternalUrl(String url) {
+            if (url == null || url.trim().isEmpty()) return false;
+            runOnUiThread(() -> {
+                if (!isTrustedOrigin(webView.getUrl())) {
+                    Toast.makeText(
+                        MainActivity.this,
+                        "Blocked opening link from untrusted context.",
+                        Toast.LENGTH_SHORT
+                    ).show();
+                    return;
+                }
+                handleUrlScheme(url.trim(), true, true);
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean downloadFile(String url, String fileName, String mimeType) {
+            if (url == null || url.trim().isEmpty()) {
+                runOnUiThread(() -> Toast.makeText(
+                    MainActivity.this,
+                    "Download link is unavailable.",
+                    Toast.LENGTH_SHORT
+                ).show());
+                return false;
+            }
+
+            runOnUiThread(() -> {
+                if (!isTrustedOrigin(webView.getUrl())) {
+                    Toast.makeText(
+                        MainActivity.this,
+                        "Blocked download from untrusted context.",
+                        Toast.LENGTH_SHORT
+                    ).show();
+                    return;
+                }
+                handleSmartDownload(
+                    url.trim(),
+                    webView.getSettings().getUserAgentString(),
+                    null,
+                    mimeType != null ? mimeType : "application/pdf",
+                    fileName
+                );
             });
             return true;
         }
@@ -354,7 +488,7 @@ public class MainActivity extends AppCompatActivity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (request != null && request.getUrl() != null) {
                     boolean isMainFrame = Build.VERSION.SDK_INT < Build.VERSION_CODES.N || request.isForMainFrame();
-                    return handleUrlScheme(request.getUrl().toString(), isMainFrame);
+                    return handleUrlScheme(request.getUrl().toString(), isMainFrame, false);
                 }
                 return false;
             }
@@ -363,7 +497,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 if (url != null) {
-                    return handleUrlScheme(url, true);
+                    return handleUrlScheme(url, true, false);
                 }
                 return false;
             }
@@ -376,57 +510,305 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                CookieManager.getInstance().flush();
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
+                boolean isMainFrame = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || (request != null && request.isForMainFrame());
+                String targetUrl = (request != null && request.getUrl() != null) ? request.getUrl().toString() : "";
+                if (isMainFrame && !targetUrl.isEmpty() && isTrustedOrigin(targetUrl)) {
+                    String safeRetryUrl = targetUrl.replace("'", "");
+                    String fallbackHtml = "<!doctype html><html><head><meta charset=\"utf-8\" />"
+                        + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />"
+                        + "<title>MKR Academy</title></head>"
+                        + "<body style=\"font-family:sans-serif;background:#fafaf9;color:#1c1917;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;\">"
+                        + "<div style=\"max-width:360px;background:#fff;border:1px solid #e7e5e4;border-radius:20px;padding:24px;box-shadow:0 8px 24px rgba(0,0,0,0.06);\">"
+                        + "<div style=\"font-size:12px;font-weight:800;color:#b91c1c;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:8px;\">MKR Academy</div>"
+                        + "<h2 style=\"font-size:18px;font-weight:800;margin:0 0 8px 0;\">Unable to Connect</h2>"
+                        + "<p style=\"font-size:13px;color:#57534e;line-height:1.5;margin:0 0 18px 0;\">Please check your mobile data or Wi-Fi connection and tap Retry.</p>"
+                        + "<button onclick=\"window.location.replace('" + safeRetryUrl + "')\" style=\"width:100%;background:#b91c1c;color:#fff;border:none;border-radius:12px;padding:12px;font-size:13px;font-weight:700;\">Retry</button>"
+                        + "</div></body></html>";
+                    view.loadDataWithBaseURL(websiteUrl, fallbackHtml, "text/html", "UTF-8", null);
+                }
             }
         });
-
-        webView.setWebChromeClient(new WebChromeClient());
     }
 
-    private boolean handleUrlScheme(String url, boolean isMainFrame) {
-        if (url == null) return false;
+    private void setupChromeClient() {
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) {
+                    return false;
+                }
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                final WebView tempWebView = new WebView(MainActivity.this);
+                final AtomicBoolean handled = new AtomicBoolean(false);
+                final Runnable[] cleanupHolder = new Runnable[1];
 
-        if (url.startsWith("http://") || url.startsWith("https://")) {
-            if (url.contains("api.razorpay.com") || url.contains("checkout.razorpay.com")) {
+                final Runnable cleanupTemp = () -> {
+                    if (cleanupHolder[0] != null) {
+                        mainHandler.removeCallbacks(cleanupHolder[0]);
+                        cleanupHolder[0] = null;
+                    }
+                    try {
+                        tempWebView.stopLoading();
+                        tempWebView.destroy();
+                    } catch (Exception ignored) {}
+                };
+
+                cleanupHolder[0] = () -> {
+                    if (!handled.get()) {
+                        cleanupTemp.run();
+                    }
+                };
+                mainHandler.postDelayed(cleanupHolder[0], 10000L);
+
+                tempWebView.getSettings().setJavaScriptEnabled(true);
+                tempWebView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString());
+
+                tempWebView.setWebViewClient(new WebViewClient() {
+                    private boolean dispatchPopupUrl(String url) {
+                        if (url == null || url.trim().isEmpty() || "about:blank".equals(url)) {
+                            return false;
+                        }
+                        if (isTrustedOrigin(url) && url.contains("/api/notes/download/")) {
+                            return false;
+                        }
+                        if (!handled.compareAndSet(false, true)) {
+                            return true;
+                        }
+                        boolean intercepted = handleUrlScheme(url, true, true);
+                        if (!intercepted && isTrustedOrigin(url)) {
+                            webView.loadUrl(url);
+                        } else if (!intercepted) {
+                            openInExternalBrowser(url);
+                        }
+                        mainHandler.post(cleanupTemp);
+                        return true;
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView popupView, WebResourceRequest request) {
+                        if (request != null && request.getUrl() != null) {
+                            return dispatchPopupUrl(request.getUrl().toString());
+                        }
+                        return false;
+                    }
+
+                    @Deprecated
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView popupView, String url) {
+                        return dispatchPopupUrl(url);
+                    }
+
+                    @Override
+                    public void onPageStarted(WebView popupView, String url, Bitmap favicon) {
+                        super.onPageStarted(popupView, url, favicon);
+                        if (url != null && !"about:blank".equals(url)) {
+                            dispatchPopupUrl(url);
+                        }
+                    }
+                });
+
+                tempWebView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+                    if (url != null && !url.trim().isEmpty() && handled.compareAndSet(false, true)) {
+                        handleSmartDownload(url, userAgent, contentDisposition, mimetype, null);
+                        mainHandler.post(cleanupTemp);
+                    }
+                });
+
+                transport.setWebView(tempWebView);
+                resultMsg.sendToTarget();
+                return true;
+            }
+        });
+    }
+
+    private boolean handleUrlScheme(String url, boolean isMainFrame, boolean fromPopup) {
+        if (url == null) return false;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+
+        String lower = trimmed.toLowerCase();
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            String host = safeHost(trimmed);
+
+            if (isPaymentOrAuthHost(host)) {
                 return false;
             }
-            if (isMainFrame && isGoogleDriveUrl(url) && !url.contains("/preview")) {
-                return openExternalDriveOrBrowser(url);
+
+            if ((isMainFrame || fromPopup) && tryOpenSocialApp(trimmed, host)) {
+                return true;
             }
+
+            if (isGoogleDriveUrl(trimmed)) {
+                if (isMainFrame || fromPopup) {
+                    return handlePdfOrDriveUrl(trimmed, isGoogleDriveDownloadUrl(trimmed));
+                }
+                return false;
+            }
+
+            if ((isMainFrame || fromPopup) && isDirectPdfUrl(trimmed)) {
+                return openDirectPdfExternally(trimmed);
+            }
+
+            if (isTrustedOrigin(trimmed)) {
+                return false;
+            }
+
+            if (fromPopup) {
+                return openInExternalBrowser(trimmed);
+            }
+
             return false;
         }
 
-        if (url.startsWith("upi://") ||
-            url.startsWith("tez://") ||
-            url.startsWith("phonepe://") ||
-            url.startsWith("paytmmp://") ||
-            url.startsWith("paytm://") ||
-            url.startsWith("bhim://")) {
-            return launchIntentUri(url);
+        if (isUpiScheme(trimmed)) {
+            return launchUpiIntentUri(trimmed);
         }
 
-        if (url.startsWith("intent://")) {
-            return launchAndroidIntent(url);
+        if (lower.startsWith("intent://")) {
+            return launchAndroidIntent(trimmed);
         }
 
-        if (url.startsWith("whatsapp://") || url.startsWith("tel:") || url.startsWith("mailto:")) {
-            return launchIntentUri(url);
+        if (lower.startsWith("whatsapp://")) {
+            return launchWithPackagesOrFallback(trimmed, WHATSAPP_PACKAGES, null, "WhatsApp is not installed on this device.");
+        }
+        if (lower.startsWith("tg://")) {
+            return launchWithPackagesOrFallback(trimmed, TELEGRAM_PACKAGES, "https://t.me/", "Telegram is not installed on this device.");
+        }
+        if (lower.startsWith("instagram://")) {
+            return launchWithPackagesOrFallback(trimmed, INSTAGRAM_PACKAGES, "https://www.instagram.com/", "Instagram is not installed on this device.");
+        }
+        if (lower.startsWith("vnd.youtube://")) {
+            return launchWithPackagesOrFallback(trimmed, YOUTUBE_PACKAGES, "https://www.youtube.com/", "YouTube is not installed on this device.");
+        }
+        if (lower.startsWith("fb://")) {
+            return launchWithPackagesOrFallback(trimmed, FACEBOOK_PACKAGES, "https://www.facebook.com/", "Facebook is not installed on this device.");
+        }
+        if (lower.startsWith("tel:")) {
+            return launchGenericScheme(trimmed, "No phone app found on this device.");
+        }
+        if (lower.startsWith("mailto:")) {
+            return launchGenericScheme(trimmed, "No email app found on this device.");
         }
 
         return false;
     }
 
-    private boolean isGoogleDriveUrl(String url) {
+    private String safeHost(String url) {
+        try {
+            String host = Uri.parse(url).getHost();
+            if (host == null) return "";
+            String lower = host.toLowerCase();
+            return lower.startsWith("www.") ? lower.substring(4) : lower;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private boolean isPaymentOrAuthHost(String host) {
+        return "api.razorpay.com".equals(host) ||
+            "checkout.razorpay.com".equals(host) ||
+            host.endsWith(".razorpay.com") ||
+            host.endsWith(".razorpay.in") ||
+            "accounts.google.com".equals(host) ||
+            "identitytoolkit.googleapis.com".equals(host) ||
+            host.endsWith(".firebaseapp.com");
+    }
+
+    private boolean isUpiScheme(String url) {
         String lower = url.toLowerCase();
-        return lower.startsWith("https://drive.google.com/") ||
-            lower.startsWith("https://docs.google.com/") ||
-            lower.startsWith("https://drive.usercontent.google.com/") ||
-            lower.startsWith("http://drive.google.com/") ||
-            lower.startsWith("http://docs.google.com/");
+        return lower.startsWith("upi://") ||
+            lower.startsWith("tez://") ||
+            lower.startsWith("phonepe://") ||
+            lower.startsWith("paytmmp://") ||
+            lower.startsWith("paytm://") ||
+            lower.startsWith("bhim://");
+    }
+
+    private boolean isGoogleDriveUrl(String url) {
+        String host = safeHost(url);
+        return "drive.google.com".equals(host) ||
+            "docs.google.com".equals(host) ||
+            "drive.usercontent.google.com".equals(host) ||
+            host.endsWith(".drive.google.com") ||
+            host.endsWith(".docs.google.com");
+    }
+
+    private boolean isGoogleDriveDownloadUrl(String url) {
+        String lower = url.toLowerCase();
+        String host = safeHost(url);
+        return "drive.usercontent.google.com".equals(host) ||
+            lower.contains("export=download") ||
+            ("drive.google.com".equals(host) && lower.contains("/uc?") && lower.contains("id="));
+    }
+
+    private String extractDriveFileId(String url) {
+        Matcher matcher = DRIVE_FILE_ID_PATTERN.matcher(url);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private String normalizeDriveUrlForExternalApp(String url) {
+        String trimmed = url.trim();
+        String lower = trimmed.toLowerCase();
+        if (lower.contains("/folders/") || isGoogleDriveDownloadUrl(trimmed)) {
+            return trimmed;
+        }
+        String fileId = extractDriveFileId(trimmed);
+        if (fileId != null && !fileId.isEmpty() && "drive.google.com".equals(safeHost(trimmed))) {
+            if (lower.contains("/preview") || lower.contains("/open?") || lower.contains("/view")) {
+                return "https://drive.google.com/file/d/" + fileId + "/view";
+            }
+        }
+        return trimmed;
+    }
+
+    private boolean isDirectPdfUrl(String url) {
+        try {
+            Uri uri = Uri.parse(url);
+            String path = uri.getPath() != null ? uri.getPath().toLowerCase() : "";
+            String decodedPath = Uri.decode(path).toLowerCase();
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+            return path.endsWith(".pdf") ||
+                ("firebasestorage.googleapis.com".equals(host) && decodedPath.endsWith(".pdf"));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean tryOpenSocialApp(String url, String host) {
+        String path = "";
+        try {
+            String rawPath = Uri.parse(url).getPath();
+            if (rawPath != null) path = rawPath.toLowerCase();
+        } catch (Exception ignored) {}
+
+        if (("youtube.com".equals(host) || "m.youtube.com".equals(host) || "youtube-nocookie.com".equals(host))
+            && path.startsWith("/embed/")) {
+            return false;
+        }
+
+        if ("wa.me".equals(host) || "api.whatsapp.com".equals(host) || "chat.whatsapp.com".equals(host) || "web.whatsapp.com".equals(host)) {
+            return launchWithPackagesOrFallback(url, WHATSAPP_PACKAGES, url, null);
+        }
+        if ("instagram.com".equals(host) || "instagr.am".equals(host)) {
+            return launchWithPackagesOrFallback(url, INSTAGRAM_PACKAGES, url, null);
+        }
+        if ("t.me".equals(host) || "telegram.me".equals(host) || "telegram.org".equals(host)) {
+            return launchWithPackagesOrFallback(url, TELEGRAM_PACKAGES, url, null);
+        }
+        if ("youtube.com".equals(host) || "m.youtube.com".equals(host) || "youtu.be".equals(host)) {
+            return launchWithPackagesOrFallback(url, YOUTUBE_PACKAGES, url, null);
+        }
+        if ("facebook.com".equals(host) || "m.facebook.com".equals(host) || "fb.com".equals(host) || "fb.watch".equals(host) || "l.facebook.com".equals(host)) {
+            return launchWithPackagesOrFallback(url, FACEBOOK_PACKAGES, url, null);
+        }
+
+        return false;
     }
 
     private boolean isPackageInstalled(String packageName) {
@@ -442,12 +824,46 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private boolean openExternalDriveOrBrowser(String rawUrl) {
+    private boolean launchWithPackagesOrFallback(String url, String[] packages, String browserFallbackUrl, String missingMessage) {
         Uri uri;
         try {
-            uri = Uri.parse(rawUrl.trim());
+            uri = Uri.parse(url.trim());
         } catch (Exception e) {
-            Toast.makeText(this, "Invalid Google Drive PDF link.", Toast.LENGTH_LONG).show();
+            return true;
+        }
+
+        for (String pkg : packages) {
+            if (isPackageInstalled(pkg)) {
+                try {
+                    Intent appIntent = new Intent(Intent.ACTION_VIEW, uri);
+                    appIntent.setPackage(pkg);
+                    appIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                    appIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (appIntent.resolveActivity(getPackageManager()) != null) {
+                        startActivity(appIntent);
+                        return true;
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+
+        if (browserFallbackUrl != null && !browserFallbackUrl.trim().isEmpty()) {
+            return openInExternalBrowser(browserFallbackUrl);
+        }
+
+        if (missingMessage != null && !missingMessage.trim().isEmpty()) {
+            Toast.makeText(this, missingMessage, Toast.LENGTH_LONG).show();
+        }
+        return true;
+    }
+
+    private boolean handlePdfOrDriveUrl(String rawUrl, boolean preferDownload) {
+        String trimmed = rawUrl.trim();
+        Uri uri;
+        try {
+            uri = Uri.parse(trimmed);
+        } catch (Exception e) {
+            Toast.makeText(this, "Invalid PDF link.", Toast.LENGTH_LONG).show();
             return true;
         }
 
@@ -457,9 +873,30 @@ public class MainActivity extends AppCompatActivity {
             return true;
         }
 
-        if (isGoogleDriveUrl(rawUrl) && isPackageInstalled(GOOGLE_DRIVE_PACKAGE)) {
+        if (preferDownload || isGoogleDriveDownloadUrl(trimmed)) {
+            return openInExternalBrowser(trimmed);
+        }
+
+        String viewUrl = normalizeDriveUrlForExternalApp(trimmed);
+        Uri viewUri = Uri.parse(viewUrl);
+        String host = safeHost(viewUrl);
+
+        if ("docs.google.com".equals(host) && isPackageInstalled(GOOGLE_DOCS_PACKAGE)) {
             try {
-                Intent driveIntent = new Intent(Intent.ACTION_VIEW, uri);
+                Intent docsIntent = new Intent(Intent.ACTION_VIEW, viewUri);
+                docsIntent.setPackage(GOOGLE_DOCS_PACKAGE);
+                docsIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                docsIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (docsIntent.resolveActivity(getPackageManager()) != null) {
+                    startActivity(docsIntent);
+                    return true;
+                }
+            } catch (Exception ignored) {}
+        }
+
+        if (isGoogleDriveUrl(viewUrl) && isPackageInstalled(GOOGLE_DRIVE_PACKAGE)) {
+            try {
+                Intent driveIntent = new Intent(Intent.ACTION_VIEW, viewUri);
                 driveIntent.setPackage(GOOGLE_DRIVE_PACKAGE);
                 driveIntent.addCategory(Intent.CATEGORY_BROWSABLE);
                 driveIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -468,6 +905,38 @@ public class MainActivity extends AppCompatActivity {
                     return true;
                 }
             } catch (Exception ignored) {}
+        }
+
+        return openInExternalBrowser(viewUrl);
+    }
+
+    private boolean openDirectPdfExternally(String rawUrl) {
+        try {
+            Uri uri = Uri.parse(rawUrl.trim());
+            Intent pdfIntent = new Intent(Intent.ACTION_VIEW);
+            pdfIntent.setDataAndType(uri, "application/pdf");
+            pdfIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (pdfIntent.resolveActivity(getPackageManager()) != null) {
+                startActivity(Intent.createChooser(pdfIntent, "Open PDF with"));
+                return true;
+            }
+        } catch (Exception ignored) {}
+
+        return openInExternalBrowser(rawUrl);
+    }
+
+    private boolean openInExternalBrowser(String rawUrl) {
+        Uri uri;
+        try {
+            uri = Uri.parse(rawUrl.trim());
+        } catch (Exception e) {
+            Toast.makeText(this, "Invalid link URL.", Toast.LENGTH_LONG).show();
+            return true;
+        }
+
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
+        if (!"https".equals(scheme) && !"http".equals(scheme)) {
+            return true;
         }
 
         if (isPackageInstalled(CHROME_PACKAGE)) {
@@ -492,17 +961,17 @@ public class MainActivity extends AppCompatActivity {
         } catch (ActivityNotFoundException e) {
             Toast.makeText(
                 this,
-                "Please install Google Drive or a web browser (such as Chrome) to open this PDF.",
+                "Please install Google Drive or a web browser (such as Chrome) to open this link.",
                 Toast.LENGTH_LONG
             ).show();
             return true;
         } catch (Exception e) {
-            Toast.makeText(this, "Unable to open PDF link externally. Please try again.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Unable to open link externally. Please try again.", Toast.LENGTH_LONG).show();
             return true;
         }
     }
 
-    private boolean launchIntentUri(String url) {
+    private boolean launchUpiIntentUri(String url) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -512,7 +981,21 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "No supported UPI application found. Please install Google Pay, PhonePe, or Paytm.", Toast.LENGTH_LONG).show();
             return true;
         } catch (Exception e) {
-            e.printStackTrace();
+            Toast.makeText(this, "Unable to launch UPI app.", Toast.LENGTH_SHORT).show();
+            return true;
+        }
+    }
+
+    private boolean launchGenericScheme(String url, String missingMessage) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, missingMessage, Toast.LENGTH_LONG).show();
+            return true;
+        } catch (Exception e) {
             return true;
         }
     }
@@ -531,38 +1014,144 @@ public class MainActivity extends AppCompatActivity {
 
             String fallbackUrl = intent.getStringExtra("browser_fallback_url");
             if (fallbackUrl != null && !fallbackUrl.isEmpty()) {
-                webView.loadUrl(fallbackUrl);
+                if (!handleUrlScheme(fallbackUrl, true, true)) {
+                    webView.loadUrl(fallbackUrl);
+                }
                 return true;
             }
 
             String packageName = intent.getPackage();
             if (packageName != null && !packageName.isEmpty()) {
                 try {
-                    Intent marketIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + packageName));
-                    startActivity(marketIntent);
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + packageName)));
                     return true;
                 } catch (ActivityNotFoundException e) {
-                    Intent playStoreIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + packageName));
-                    startActivity(playStoreIntent);
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + packageName)));
                     return true;
                 }
             }
-        } catch (URISyntaxException e) {
-            e.printStackTrace();
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
+        } catch (URISyntaxException ignored) {
+        } catch (Exception ignored) {}
         return true;
     }
 
     private void setupDownloadListener() {
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
             if (url != null && !url.trim().isEmpty()) {
-                openExternalDriveOrBrowser(url);
+                handleSmartDownload(url, userAgent, contentDisposition, mimetype, null);
             } else {
                 Toast.makeText(getApplicationContext(), "Invalid PDF download link.", Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    private void handleSmartDownload(
+        String url,
+        String userAgent,
+        String contentDisposition,
+        String mimeType,
+        String customFileName
+    ) {
+        String trimmed = url.trim();
+        String lower = trimmed.toLowerCase();
+        if (lower.startsWith("blob:") || lower.startsWith("data:")) {
+            Toast.makeText(this, "Please open this PDF using the Drive/Preview button.", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        if (isGoogleDriveUrl(trimmed)) {
+            handlePdfOrDriveUrl(trimmed, isGoogleDriveDownloadUrl(trimmed));
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            pendingDownload = new PendingDownload(trimmed, userAgent, contentDisposition, mimeType, customFileName);
+            ActivityCompat.requestPermissions(
+                this,
+                new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                REQUEST_STORAGE_PERMISSION
+            );
+            return;
+        }
+
+        enqueueDownloadManager(trimmed, userAgent, contentDisposition, mimeType, customFileName);
+    }
+
+    private void enqueueDownloadManager(
+        String url,
+        String userAgent,
+        String contentDisposition,
+        String mimeType,
+        String customFileName
+    ) {
+        try {
+            Uri uri = Uri.parse(url);
+            String resolvedMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType : "application/pdf";
+            String rawName = (customFileName != null && !customFileName.trim().isEmpty())
+                ? customFileName
+                : URLUtil.guessFileName(url, contentDisposition, resolvedMime);
+            String safeName = sanitizeFileName(rawName, resolvedMime);
+
+            DownloadManager.Request request = new DownloadManager.Request(uri);
+            request.setMimeType(resolvedMime);
+            request.setTitle(safeName);
+            request.setDescription("Downloading MKR Academy study material...");
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setAllowedOverMetered(true);
+            request.setAllowedOverRoaming(true);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName);
+
+            if (userAgent != null && !userAgent.trim().isEmpty()) {
+                request.addRequestHeader("User-Agent", userAgent);
+            }
+            String cookies = CookieManager.getInstance().getCookie(url);
+            if (cookies != null && !cookies.trim().isEmpty()) {
+                request.addRequestHeader("Cookie", cookies);
+            }
+
+            DownloadManager downloadManager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (downloadManager != null) {
+                downloadManager.enqueue(request);
+                Toast.makeText(this, "Downloading " + safeName + "...", Toast.LENGTH_SHORT).show();
+            } else {
+                openDirectPdfExternally(url);
+            }
+        } catch (Exception e) {
+            openDirectPdfExternally(url);
+        }
+    }
+
+    private String sanitizeFileName(String input, String mimeType) {
+        String cleaned = input.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        if (cleaned.isEmpty()) cleaned = "MKR_Academy_Note";
+        if ("application/pdf".equalsIgnoreCase(mimeType) && !cleaned.toLowerCase().endsWith(".pdf")) {
+            cleaned = cleaned + ".pdf";
+        }
+        return cleaned.length() > 120 ? cleaned.substring(0, 120) : cleaned;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_STORAGE_PERMISSION) {
+            PendingDownload pending = pendingDownload;
+            pendingDownload = null;
+            if (pending != null) {
+                if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                    enqueueDownloadManager(
+                        pending.url,
+                        pending.userAgent,
+                        pending.contentDisposition,
+                        pending.mimeType,
+                        pending.customFileName
+                    );
+                } else {
+                    openDirectPdfExternally(pending.url);
+                }
+            }
+        }
     }
 
     private void setupBackNavigation() {
@@ -580,6 +1169,29 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        CookieManager.getInstance().flush();
+        if (webView != null) {
+            webView.onPause();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        CookieManager.getInstance().flush();
+        super.onStop();
+    }
+
+    @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         if (webView != null) {
@@ -589,6 +1201,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
         if (webView != null) {
             webView.removeJavascriptInterface("MKRAcademyAndroid");
         }

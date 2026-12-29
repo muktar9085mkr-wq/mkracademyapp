@@ -7,9 +7,15 @@
 import { Product } from '../types';
 import { auth, db } from '../firebase/config';
 import { doc, setDoc } from 'firebase/firestore';
-import { isAndroidWebViewApp, openExternalDriveInAndroid } from './androidBridge';
+import {
+  isAndroidWebViewApp,
+  openExternalDriveInAndroid,
+  downloadFileInAndroid,
+  extractGoogleDriveFileId,
+  isGoogleDriveUrl
+} from './androidBridge';
 
-export { isAndroidWebViewApp, openExternalDriveInAndroid };
+export { isAndroidWebViewApp, openExternalDriveInAndroid, downloadFileInAndroid };
 
 export interface DownloadEventRecord {
   eventId: string;
@@ -35,12 +41,11 @@ export interface PendingDownloadData {
 }
 
 /**
- * Safely extracts Google Drive File ID from various link formats
+ * Safely extracts Google Drive File ID strictly from Google Drive/Docs link formats.
+ * Returns null for Firebase Storage or other non-Google URLs so they are never mangled.
  */
 export function getDriveFileId(url?: string): string | null {
-  if (!url) return null;
-  const match = url.match(/\/d\/([a-zA-Z0-9_-]+)/) || url.match(/id=([a-zA-Z0-9_-]+)/);
-  return match && match[1] ? match[1] : null;
+  return extractGoogleDriveFileId(url);
 }
 
 /**
@@ -58,12 +63,16 @@ export function getDrivePreviewUrl(urlOrProduct?: string | Product): string {
 }
 
 /**
- * Returns direct export / download URL from Google Drive link
+ * Returns direct export / download URL for Google Drive file links.
+ * Leaves non-Drive URLs (e.g., Firebase Storage PDFs) and Drive folder links unchanged.
  */
 export function getDriveDirectDownloadUrl(url?: string): string {
   if (!url) return 'https://drive.google.com';
+  if (!isGoogleDriveUrl(url) || url.toLowerCase().includes('/folders/')) {
+    return url;
+  }
   const fileId = getDriveFileId(url);
-  if (fileId) {
+  if (fileId && url.toLowerCase().includes('drive.google.com')) {
     return `https://drive.google.com/uc?export=download&id=${fileId}`;
   }
   return url;
@@ -287,9 +296,9 @@ export function triggerFileDownload(
     }
   }
 
-  // Android App: Preserve original Firebase Google Drive URL & open externally outside WebView
+  // Android App: Direct PDFs use DownloadManager; Google Drive links open externally via Drive/Browser
   if (isAndroidWebViewApp()) {
-    openExternalDriveInAndroid(targetUrl);
+    downloadFileInAndroid(targetUrl, filename, 'application/pdf');
     return;
   }
 
@@ -312,11 +321,20 @@ export function triggerFileDownload(
 }
 
 /**
- * Opens PDF in preview mode (new tab / external viewer)
+ * Opens PDF in preview mode:
+ * - Android APK: opens via native Google Drive / PDF Viewer / Browser Intent
+ * - Website: opens in a new browser tab
  */
 export function openPdfPreview(urlOrProduct?: string | Product): void {
+  const rawUrl = typeof urlOrProduct === 'string' ? urlOrProduct : urlOrProduct?.driveFileLink;
   const previewUrl = getDrivePreviewUrl(urlOrProduct);
   if (!previewUrl) return;
+
+  if (isAndroidWebViewApp()) {
+    openExternalDriveInAndroid(rawUrl || previewUrl);
+    return;
+  }
+
   const a = document.createElement('a');
   a.href = previewUrl;
   a.target = '_blank';

@@ -21,7 +21,12 @@ import { getUserPurchases, subscribeToUserPurchases } from '../../services/order
 import { getProductPdfList, subscribeToPublishedProducts } from '../../services/productService';
 import { formatSafeDate, getEffectiveExamTitle } from '../../services/settingsService';
 import { useAuth } from '../../context/AuthContext';
-import { isAndroidWebViewApp, openExternalDriveInAndroid } from '../../services/downloadService';
+import {
+  isAndroidWebViewApp,
+  openExternalDriveInAndroid,
+  getDriveFileId,
+  getDriveDirectDownloadUrl
+} from '../../services/downloadService';
 
 interface MyPurchasesViewProps {
   onBrowseNotes: () => void;
@@ -33,20 +38,16 @@ interface MyPurchasesViewProps {
 
 function getGoogleDriveEmbedUrl(url?: string): string | null {
   if (!url) return null;
-  const match = url.match(/\/d\/([a-zA-Z0-9_-]+)/) || url.match(/id=([a-zA-Z0-9_-]+)/);
-  if (match && match[1]) {
-    return `https://drive.google.com/file/d/${match[1]}/preview`;
+  const fileId = getDriveFileId(url);
+  if (fileId) {
+    return `https://drive.google.com/file/d/${fileId}/preview`;
   }
   return null;
 }
 
 function getGoogleDriveDownloadUrl(url?: string): string | null {
   if (!url) return null;
-  const match = url.match(/\/d\/([a-zA-Z0-9_-]+)/) || url.match(/id=([a-zA-Z0-9_-]+)/);
-  if (match && match[1]) {
-    return `https://drive.google.com/uc?export=download&id=${match[1]}`;
-  }
-  return url;
+  return getDriveDirectDownloadUrl(url) || url;
 }
 
 export const MyPurchasesView: React.FC<MyPurchasesViewProps> = ({
@@ -232,16 +233,33 @@ export const MyPurchasesView: React.FC<MyPurchasesViewProps> = ({
         )}
 
         {/* Full-Page Reader Document View */}
-        <div className="flex-1 bg-stone-950 p-3 sm:p-6 flex justify-center">
+        <div className="flex-1 bg-stone-950 p-3 sm:p-6 flex flex-col items-center gap-3">
           {embedUrl ? (
-            <div className="w-full max-w-6xl h-full min-h-[600px] flex flex-col rounded-3xl overflow-hidden border border-stone-800 bg-stone-900 shadow-2xl">
-              <iframe
-                src={embedUrl}
-                title={currentActive?.name || selectedReaderPurchase.productTitle}
-                className="w-full h-full flex-1 min-h-[600px] border-0"
-                allow="autoplay"
-              />
-            </div>
+            <>
+              {isAndroidApp && targetDriveUrl && (
+                <div className="w-full max-w-6xl bg-stone-900 border border-stone-800 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-stone-300">
+                  <span>
+                    PDF blank or asking for Google permission? Open it directly in Google Drive or your browser.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openExternalDriveInAndroid(targetDriveUrl)}
+                    className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white font-bold shrink-0 whitespace-nowrap cursor-pointer flex items-center gap-1"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open in Drive</span>
+                  </button>
+                </div>
+              )}
+              <div className="w-full max-w-6xl h-full min-h-[600px] flex flex-col rounded-3xl overflow-hidden border border-stone-800 bg-stone-900 shadow-2xl">
+                <iframe
+                  src={embedUrl}
+                  title={currentActive?.name || selectedReaderPurchase.productTitle}
+                  className="w-full h-full flex-1 min-h-[600px] border-0"
+                  allow="autoplay"
+                />
+              </div>
+            </>
           ) : (
             <div className="bg-white text-stone-900 rounded-3xl max-w-2xl w-full min-h-[500px] p-6 sm:p-10 shadow-2xl space-y-6 my-auto border border-stone-200">
               <div className="border-b-2 border-red-700 pb-4 text-center space-y-1.5">

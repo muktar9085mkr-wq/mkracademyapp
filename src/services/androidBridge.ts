@@ -15,6 +15,9 @@ interface MKRAcademyAndroidInterface {
   startGoogleSignIn?: () => void;
   clearGoogleSession?: () => void;
   openInGoogleDrive?: (url: string) => boolean | void;
+  openExternalUrl?: (url: string) => boolean | void;
+  downloadFile?: (url: string, fileName?: string, mimeType?: string) => boolean | void;
+  canHandleDownloads?: () => boolean;
   isAndroidApp?: () => boolean;
 }
 
@@ -25,6 +28,9 @@ declare global {
     __mkrAndroidGoogleSignInError?: (payload: string | { code?: string; message?: string }) => void;
   }
 }
+
+const DRIVE_FILE_ID_REGEX =
+  /(?:\/file\/d\/|\/document\/d\/|\/spreadsheets\/d\/|\/presentation\/d\/|\/d\/|[?&]id=)([a-zA-Z0-9_-]{10,})/;
 
 /**
  * Returns true ONLY when running inside the MKR Academy Android APK WebView wrapper.
@@ -58,6 +64,101 @@ export function hasNativeGoogleSignInBridge(): boolean {
     window.MKRAcademyAndroid &&
     typeof window.MKRAcademyAndroid.startGoogleSignIn === 'function'
   );
+}
+
+/**
+ * Returns true if the URL belongs to Google Drive / Docs / drive.usercontent.
+ */
+export function isGoogleDriveUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    return (
+      host === 'drive.google.com' ||
+      host === 'docs.google.com' ||
+      host === 'drive.usercontent.google.com' ||
+      host.endsWith('.drive.google.com') ||
+      host.endsWith('.docs.google.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true if the URL is a Google Drive download endpoint (export=download / usercontent).
+ */
+export function isGoogleDriveDownloadUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!isGoogleDriveUrl(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'drive.usercontent.google.com' ||
+      lower.includes('export=download') ||
+      (host.includes('drive.google.com') && lower.includes('/uc?') && lower.includes('id='))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safely extracts a Google Drive file ID ONLY from Google Drive/Docs URLs.
+ * Never mangles Firebase Storage URLs or other URLs that happen to have an `id=` param.
+ */
+export function extractGoogleDriveFileId(rawUrl?: string | null): string | null {
+  if (!rawUrl || !isGoogleDriveUrl(rawUrl)) return null;
+  const match = rawUrl.trim().match(DRIVE_FILE_ID_REGEX);
+  return match && match[1] ? match[1] : null;
+}
+
+/**
+ * Returns true if the URL points directly to a PDF binary (e.g., Firebase Storage PDF or *.pdf).
+ */
+export function isDirectPdfUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const path = parsed.pathname.toLowerCase();
+    const decodedPath = decodeURIComponent(path).toLowerCase();
+    const host = parsed.hostname.toLowerCase();
+    return (
+      path.endsWith('.pdf') ||
+      (host === 'firebasestorage.googleapis.com' && decodedPath.endsWith('.pdf'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Converts Google Drive /preview links into standard /view links when opening externally
+ * in the native Google Drive Android app (which handles /view far more reliably).
+ * Leaves /folders/, download URLs, and Docs/Sheets/Slides untouched.
+ */
+export function toGoogleDriveExternalViewUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!isGoogleDriveUrl(trimmed) || isGoogleDriveDownloadUrl(trimmed)) {
+    return trimmed;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('/folders/')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const fileId = extractGoogleDriveFileId(trimmed);
+    if (fileId && host === 'drive.google.com' && (lower.includes('/preview') || lower.includes('/open?'))) {
+      return `https://drive.google.com/file/d/${fileId}/view`;
+    }
+  } catch {
+    // Keep original URL
+  }
+  return trimmed;
 }
 
 /**
@@ -250,8 +351,8 @@ export function showAndroidNoticeToast(message: string, isError = true): void {
 }
 
 /**
- * Opens an existing Google Drive URL externally via Android ACTION_VIEW Intent.
- * Never downloads into internal storage and never forces opening inside WebView.
+ * Opens an existing Google Drive / PDF URL externally via Android ACTION_VIEW Intent.
+ * Normalizes /preview links to /view so the Google Drive app renders them reliably.
  */
 export function openExternalDriveInAndroid(rawUrl?: string | null): boolean {
   const check = validateDriveUrl(rawUrl);
@@ -260,18 +361,27 @@ export function openExternalDriveInAndroid(rawUrl?: string | null): boolean {
     return false;
   }
 
+  const targetUrl = toGoogleDriveExternalViewUrl(check.url);
+
   try {
     if (
       window.MKRAcademyAndroid &&
       typeof window.MKRAcademyAndroid.openInGoogleDrive === 'function'
     ) {
-      window.MKRAcademyAndroid.openInGoogleDrive(check.url);
+      window.MKRAcademyAndroid.openInGoogleDrive(targetUrl);
       return true;
     }
 
-    // Fallback when running in older APK builds with MKRAcademyApp UA:
-    // Top-level navigation is intercepted by WebViewClient.shouldOverrideUrlLoading without HTML download attr
-    window.location.href = check.url;
+    if (
+      window.MKRAcademyAndroid &&
+      typeof window.MKRAcademyAndroid.openExternalUrl === 'function'
+    ) {
+      window.MKRAcademyAndroid.openExternalUrl(targetUrl);
+      return true;
+    }
+
+    // Fallback for older APK builds with MKRAcademyApp UA:
+    window.location.href = targetUrl;
     return true;
   } catch (err: any) {
     showAndroidNoticeToast(
@@ -280,4 +390,88 @@ export function openExternalDriveInAndroid(rawUrl?: string | null): boolean {
     );
     return false;
   }
+}
+
+/**
+ * Opens any external URL (YouTube, WhatsApp, Instagram, Telegram, Facebook, Drive, etc.)
+ * via the native Android router so installed apps open directly with browser fallback.
+ */
+export function openExternalUrlInAndroid(rawUrl?: string | null): boolean {
+  const check = validateDriveUrl(rawUrl);
+  if (!check.valid) {
+    showAndroidNoticeToast(check.reason || 'Invalid link URL.', true);
+    return false;
+  }
+
+  const targetUrl = isGoogleDriveUrl(check.url)
+    ? toGoogleDriveExternalViewUrl(check.url)
+    : check.url;
+
+  try {
+    if (
+      window.MKRAcademyAndroid &&
+      typeof window.MKRAcademyAndroid.openExternalUrl === 'function'
+    ) {
+      window.MKRAcademyAndroid.openExternalUrl(targetUrl);
+      return true;
+    }
+
+    if (
+      isGoogleDriveUrl(targetUrl) &&
+      window.MKRAcademyAndroid &&
+      typeof window.MKRAcademyAndroid.openInGoogleDrive === 'function'
+    ) {
+      window.MKRAcademyAndroid.openInGoogleDrive(targetUrl);
+      return true;
+    }
+
+    window.location.href = targetUrl;
+    return true;
+  } catch (err: any) {
+    showAndroidNoticeToast(
+      err?.message || 'Unable to open link externally. Please check that a browser or supported app is installed.',
+      true
+    );
+    return false;
+  }
+}
+
+/**
+ * Smart PDF download dispatcher for the MKR Academy Android APK:
+ * - Direct PDFs (e.g., Firebase Storage PDFs or *.pdf): uses native Android DownloadManager
+ *   when supported by the APK, otherwise falls back to openInGoogleDrive / browser.
+ * - Google Drive links (preview, view, download, restricted): delegates to native
+ *   openInGoogleDrive / browser so redirects, virus-scan confirm, and Google account login
+ *   work reliably without saving HTML error/login pages as corrupted PDFs.
+ */
+export function downloadFileInAndroid(
+  rawUrl?: string | null,
+  fileName?: string,
+  mimeType = 'application/pdf'
+): boolean {
+  const check = validateDriveUrl(rawUrl);
+  if (!check.valid) {
+    showAndroidNoticeToast(check.reason || 'Download link is unavailable.', true);
+    return false;
+  }
+
+  const targetUrl = check.url;
+
+  if (isGoogleDriveUrl(targetUrl)) {
+    return openExternalDriveInAndroid(targetUrl);
+  }
+
+  try {
+    if (
+      window.MKRAcademyAndroid &&
+      typeof window.MKRAcademyAndroid.downloadFile === 'function'
+    ) {
+      window.MKRAcademyAndroid.downloadFile(targetUrl, fileName, mimeType);
+      return true;
+    }
+  } catch {
+    // Fall back to external viewer/browser below
+  }
+
+  return openExternalDriveInAndroid(targetUrl);
 }

@@ -6,31 +6,35 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- 
-      CRITICAL FOR ANDROID 11+ (API 30+): 
-      Declares package visibility queries so the WebView can detect and 
-      launch installed UPI applications (Google Pay, PhonePe, Paytm, BHIM, Cred, etc.)
+    <!-- Needed only on Android 9 (API 28) and below for DownloadManager writes to Downloads -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!-- Optional on Android 13+ (API 33+) so DownloadManager completion notifications are shown -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!--
+      CRITICAL FOR ANDROID 11+ (API 30+):
+      Declares package visibility queries so WebView can detect and launch:
+      1. UPI payment apps (Google Pay, PhonePe, Paytm, BHIM, WhatsApp Pay)
+      2. Google Drive, Docs, PDF viewers, and external browsers
+      3. Social & communication apps (WhatsApp, Instagram, Telegram, YouTube, Facebook)
     -->
     <queries>
-        <!-- Generic UPI intent scheme -->
+        <!-- UPI intent schemes -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="upi" />
         </intent>
-
-        <!-- Google Pay specific scheme -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="tez" />
         </intent>
-
-        <!-- PhonePe specific scheme -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="phonepe" />
         </intent>
-
-        <!-- Paytm specific schemes -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="paytmmp" />
@@ -39,28 +43,77 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="paytm" />
         </intent>
-
-        <!-- BHIM UPI specific scheme -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="bhim" />
         </intent>
 
-        <!-- Specific UPI App Packages for Intent resolution -->
+        <!-- Specific UPI App Packages -->
         <package android:name="com.google.android.apps.nbu.paisa.user" />  <!-- Google Pay -->
         <package android:name="com.phonepe.app" />                         <!-- PhonePe -->
         <package android:name="net.one97.paytm" />                         <!-- Paytm -->
         <package android:name="in.org.npci.upiapp" />                      <!-- BHIM -->
-        <package android:name="com.whatsapp" />                            <!-- WhatsApp Pay -->
 
-        <!-- Google Drive & External Browsers for opening PDFs outside WebView -->
+        <!-- Google Drive, Docs, PDF Viewers & External Browsers -->
         <package android:name="com.google.android.apps.docs" />              <!-- Google Drive -->
         <package android:name="com.google.android.apps.docs.editors.docs" /> <!-- Google Docs -->
+        <package android:name="com.google.android.apps.pdfviewer" />         <!-- Google PDF Viewer -->
+        <package android:name="com.adobe.reader" />                          <!-- Adobe Acrobat Reader -->
         <package android:name="com.android.chrome" />                        <!-- Google Chrome -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/pdf" />
+        </intent>
+
+        <!-- Social Media & Communication Apps -->
+        <package android:name="com.whatsapp" />                              <!-- WhatsApp -->
+        <package android:name="com.whatsapp.w4b" />                          <!-- WhatsApp Business -->
+        <package android:name="com.instagram.android" />                     <!-- Instagram -->
+        <package android:name="org.telegram.messenger" />                    <!-- Telegram -->
+        <package android:name="org.telegram.messenger.web" />                <!-- Telegram Web/Direct -->
+        <package android:name="com.google.android.youtube" />                <!-- YouTube -->
+        <package android:name="com.facebook.katana" />                       <!-- Facebook -->
+        <package android:name="com.facebook.lite" />                         <!-- Facebook Lite -->
+        <package android:name="com.facebook.orca" />                         <!-- Messenger -->
+
+        <!-- Custom Social / Communication / Web Intent Schemes -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="whatsapp" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="instagram" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="tg" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="vnd.youtube" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="fb" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="tel" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="mailto" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
         </intent>
     </queries>
 
